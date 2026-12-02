@@ -203,6 +203,10 @@ C     Check that attenuation model weights sum to unity.
         enddo
       enddo
       read (13,*,err=2009) psCorFlag
+      if ( psCorFlag .lt. 0 .or. psCorFlag .gt. 2 ) then
+        write (*,'( 2x,''psCorFlag must be 0, 1 or 2'')')
+        stop 99
+      endif
       write (18,*)
       write (18,*) 'psCorFlag = ', psCorflag
       write (18,*)

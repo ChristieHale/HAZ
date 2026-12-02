@@ -1,6 +1,7 @@
 
       subroutine S14_CalcDist (sourceType, pscorflag, nFltGrid, n1AS, iLocX, iLocY, n2AS,
      1             iFltWidth, iFlt, iMag, ystep, grid_top, RupWidth, RupLen, r_horiz, seismoDepth,
+     1             zoneThick,
      2             fltgrid_x, fltgrid_y, fltgrid_z, fltgrid_x1, fltgrid_y1, fltgrid_z1,
      3             fltgrid_x2, fltgrid_y2, fltgrid_z2, fltgrid_x3, fltgrid_y3, fltgrid_z3,
      4             fltgrid_x4, fltgrid_y4, fltgrid_z4, fltgrid_Rrup, fltgrid_Rjb, dip, dipS7,
@@ -17,7 +18,7 @@ c     declarations passed in
       integer sourceType, pscorflag, nfltGrid(2), n1AS(MAXFLT_AS), iLocX,
      1        iLocY, n2AS(MAXFLT_AS), iFltWidth, iFlt, iMag
       real ystep, grid_top(MAX_FLT,MAX_GRID), RupWidth, RupLen, r_horiz, seismoDepth,
-     1     fltgrid_x(MAXFLT_DD,MAXFLT_AS), fltgrid_y(MAXFLT_DD,MAXFLT_AS),
+     1     zoneThick, fltgrid_x(MAXFLT_DD,MAXFLT_AS), fltgrid_y(MAXFLT_DD,MAXFLT_AS),
      2     fltgrid_z(MAXFLT_DD,MAXFLT_AS), fltgrid_x1(MAXFLT_DD,MAXFLT_AS),
      3     fltgrid_y1(MAXFLT_DD,MAXFLT_AS), fltgrid_z1(MAXFLT_DD,MAXFLT_AS),
      4     fltgrid_x2(MAXFLT_DD,MAXFLT_AS), fltgrid_y2(MAXFLT_DD,MAXFLT_AS),
@@ -35,7 +36,7 @@ c     declarations passed out
 
 c     declarations only used within subroutine
       integer i, j, celly, cellx
-      real top_grid, hypo1, rupLength2, r_horiz1, testy, testx, hypox, hypoy, rupz
+      real top_grid, hypo1, rupLength2, r_horiz1, testy, testx, hypox, hypoy, rupz, zBot
 
 c     Initialize closest distance
       distRup = 1.0e30
@@ -59,9 +60,17 @@ c         Set hypoDepth for areal sources
 
 c         Approximate correction for using point source with extended source model
 C         added limit on only shallow areal sources (Hypo>30.0km)
-          if ( psCorFlag .eq. 1  .and. hypoDepth .le. 30.0) then
+c         psCorFlag = 1: rupture centred on the hypocentre, top clipped at 0 km; the
+c                        bottom may extend below the zone (same ZTOR as cutting it off)
+c         psCorFlag = 2: as 1, but a rupture that would extend below the bottom of the
+c                        zone (top_grid + zoneThick) is moved up to fit inside it
+          if ( psCorFlag .ge. 1  .and. hypoDepth .le. 30.0) then
             rupz = sin(abs(dip(iFlt,iFltWidth)*3.1415926/180.))*rupWidth
             hypo1=hypoDepth-rupz/2.
+            if ( psCorFlag .eq. 2 ) then
+              zBot = top_grid + zoneThick
+              if (hypo1 + rupz .gt. zBot) hypo1 = zBot - rupz
+            endif
           if (hypo1 .lt. 0.0) hypo1=0.0
           rupLength2 = rupLen/2.
           if ( r_horiz .gt. rupLength2 ) then
