@@ -1,0 +1,4 @@
+    1
+test grid (lon, lat of the SW corner of each cell, rate)
+1  0.0001  0.0001
+  -89.8800   35.0400  1.0000e+00

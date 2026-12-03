@@ -1,0 +1,23 @@
+ 45.3 Haz45.3 Out2 file - magnitude recurrence curves for SSC fractile code
+              4   nFlt, nWidth
+    1    1    1    1
+  1.000000
+    1  VB1                                                                             
+    1    1  nMag, nParamVar
+  1.000000
+   1   1   6.050  0.1000E-01
+  1.000000
+    2  VB2                                                                             
+    1    1  nMag, nParamVar
+  1.000000
+   2   1   6.050  0.1000E-01
+  1.000000
+    3  VB3                                                                             
+    1    1  nMag, nParamVar
+  1.000000
+   3   1   6.050  0.1000E-01
+  1.000000
+    4  VB4                                                                             
+    1    1  nMag, nParamVar
+  1.000000
+   4   1   6.050  0.1000E-01

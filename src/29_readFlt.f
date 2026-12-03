@@ -73,6 +73,10 @@ c     Clustered sequences (source type 8) are only read in the 45.4 format.
         clusterID(i) = 0
       enddo
 
+c     Source type 9 (gridded seismicity with virtual ruptures, 37_VirtRup.f),
+c     only read in the 45.4 format.
+      call S37_Init ( MAX_FLT )
+
       if ( version .eq. 45.1 ) then
         call S29_Rd_Fault_Data_45_1 ( nFlt, fName, minMag, magStep, hxStep,
      1     hyStep, segModelWt, rateParam, rateParamWt, beta,
@@ -175,6 +179,7 @@ c  --------------------------------------------------------------------
      7     DistS7, DipS7, mechS7, ncountS7, VarXstepFlag, VarYstepFlag,
      8     distmaxType, clusterID)
 
+      use vr_mod, only: vrFlag
       implicit none
       include 'pfrisk.h'
 
@@ -326,6 +331,15 @@ c       consecutive segments. iFltFirst is the first member.
         endif
         iFltFirst = iMemFirst
 
+c       Source type 9 is gridded seismicity with virtual finite ruptures. Its
+c       input is that of source type 3 plus a strike distribution after the
+c       grid file name, so it is stored as source type 3 with vrFlag = 1.
+        vrFlag(iFlt) = 0
+        if (sourceType(iFlt) .eq. 9) then
+          sourceType(iFlt) = 3
+          vrFlag(iFlt) = 1
+        endif
+
 c       Now read in the synchronous rupture case parameters if needed.
         if (synchron(iFlt) .gt. 0) then
            read (10,*,err=3011) nsyn_Case(iFlt), synjcalc(iFlt)
@@ -376,6 +390,7 @@ c        Check for grid source (w/o depth)
              grid_top(iFlt,igrid) = top
            enddo
            nDownDip(iFlt) = 1
+           if ( vrFlag(iFlt) .eq. 1 ) call S37_RdStrikes ( iFlt, fName(iFlt) )
          endif
 
 c        Check for grid source (w/ depth)
