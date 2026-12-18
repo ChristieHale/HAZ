@@ -15,6 +15,21 @@ VB_SingleRupture
     capped at the zone thickness and a rupture moved down to stay below the
     top of the zone.
 
+VC_Hdr
+    As VB, with the hypocentre off the rupture centre (HDR, the optional third
+    value on the strike line): HDR 2/3 with the rupture inside the zone, and
+    HDR 0.9 with the rupture moved down to keep its top at the surface.
+
+VD_ZtorAdj
+    The NGA-East ZTOR adjustment (models 7501-7517) against the plain NGA-East
+    medians (7001-7017), with ZTOR bins of 1 km (the optional fourth value on
+    the strike line): a shallow (ZTOR 0) and a deep (ZTOR 9.5 km) single
+    rupture, for which scripts/test_virtrup.py recovers the ln-median
+    difference from out1 and checks it against Eqs. 13-4 to 13-7; and the VA
+    grid with and without ZTOR bins, which must give the same hazard for the
+    plain medians. Needs the NGA-East median tables (H.7.1_Median_Models) in
+    the Input folder, as RTest11 does.
+
 Usage (from the repository root): python tests/virtrup/make_inputs.py tests/virtrup
 """
 import os
@@ -33,8 +48,7 @@ RUN = """{source}
 0.0  8  0  0                 period, max epsilon, dir flag, pcflag
 8
 0.01  0.03  0.05  0.1  0.2  0.3  0.5  1
-1                           Number of GM Models for Atten Type 1
--102  0.0  0.0  1.0  0.0  0  -1  0.503442     jcalc, const1, const2, wt, SigVaradd, mixflag, j_sigma, fix_sigma (AB06 hard rock, fixed sigma)
+{gmms}
 0                           psCorFlag
 3                           Number of deag mag values
 5  6  7
@@ -49,6 +63,13 @@ RUN = """{source}
 {lon:.3f}  {lat:.3f}  2000.0  0.0  0.0  0.0  0.8  0   site (lon, lat, Vs30, Z1.0, Z1.5, Z2.5, Vrup, FABA)
 """ + "\n".join("{case}_Site1.out%d" % i for i in range(1, 8)) + "\n"
 
+GMM_AB06 = """1                           Number of GM Models for Atten Type 1
+-102  0.0  0.0  1.0  0.0  0  -1  0.503442     jcalc, const1, const2, wt, SigVaradd, mixflag, j_sigma, fix_sigma (AB06 hard rock, fixed sigma)"""
+
+GMM_ZTOR = """2                           Number of GM Models for Atten Type 1
+-7001  0.0  0.0  0.5  0.0  0  -1  0.6     jcalc, const1, const2, wt, SigVaradd, mixflag, j_sigma, fix_sigma (NGA-East model 1, fixed sigma)
+-7501  0.0  0.0  0.5  0.0  0  -1  0.6     (NGA-East model 1 with the ZTOR adjustment, fixed sigma)"""
+
 SYSTEM = """{name}
 1.0                         Prob Activity
 1                           Number of seg models
@@ -59,8 +80,10 @@ SYSTEM = """{name}
 
 
 def source_block(name, stype, grid, dip, strikes, both, thick, mmin, mmax, hx, hz,
-                 area, width, depth_model="0  0.0  0.0  0.0"):
-    """One gridded source (type 3 or 9) with an exponential magnitude pdf."""
+                 area, width, depth_model="0  0.0  0.0  0.0", extra=""):
+    """One gridded source (type 3 or 9) with an exponential magnitude pdf.
+    extra: optional type-9 values after bothDir (HDR, dZtor)."""
+    both = f"{both}  {extra}" if extra else f"{both}"
     lines = [SYSTEM.format(name=name).rstrip("\n"), name,
              f"{stype}  1  1  1.0  0  0          source type, max dist type, atten type, sample step, dirflag, synflag",
              "1.0                         aleatory seg wt",
@@ -115,7 +138,7 @@ def grid_file(path, lon0, lat0, nx, ny, d, rate):
         f.write(f"{len(rows)}  {d:g}  {d:g}\n" + "\n".join(rows) + "\n")
 
 
-def write_case(case, title, blocks, grids):
+def write_case(case, title, blocks, grids, gmms=GMM_AB06):
     d = os.path.join(ROOT, case, "Input")
     os.makedirs(d, exist_ok=True)
     for fn, args in grids.items():
@@ -126,7 +149,7 @@ def write_case(case, title, blocks, grids):
         f.write(f"{len(blocks)}                          Number of fault systems\n")
         f.write("".join(blocks))
     with open(os.path.join(d, f"Run_{case}.txt"), "w") as f:
-        f.write(RUN.format(source=src, title=title, lon=SITE[0], lat=SITE[1], case=case))
+        f.write(RUN.format(source=src, title=title, lon=SITE[0], lat=SITE[1], case=case, gmms=gmms))
 
 
 # VA: 1 x 1 deg block (10 x 10 cells of 0.1 deg) around the site, M 5.0-6.5,
@@ -158,3 +181,34 @@ VB = [source_block("VB1", 9, "grid_point.dat", 90, ([30], [1.0]), 0, 20, 6.0, 6.
                    (-4.0, 1.0), (-888, 0.5, 0.0))]
 write_case("VB_SingleRupture", "Type 9 single ruptures (independent Rrup check)", VB,
            {"grid_point.dat": (SITE[0] + 0.12, SITE[1] + 0.04, 1, 1, 0.0001, 1.0)})
+
+# VC: as VB, with the hypocentre off the rupture centre
+#   VC1  as VB2 but strike 300 (dip 45 away from the site, so Rrup is to the
+#        top edge; hypocentre 10 km, L/W 2), HDR 2/3: the rupture's top is
+#        2/3 W up dip of the hypocentre, inside the zone
+#   VC2  as VB3 (dip 60, strike 200, hypocentre 5 km, W 15 km), HDR 0.9: the
+#        top would be 6.7 km above the surface, so it is moved down to 0
+VC = [source_block("VC1", 9, "grid_point.dat", 45, ([300], [1.0]), 0, 20, 6.0, 6.1, 1, 20,
+                   (-4.0, 1.0), (-888, 2.0, 0.0), extra="0.666667"),
+      source_block("VC2", 9, "grid_point.dat", 60, ([200], [1.0]), 0, 20, 6.0, 6.1, 1, 10,
+                   (-4.0, 1.0), (-888, 112.2 / 15.0 ** 2, 0.0), depth_model="2  0.0  5.0  10.0",
+                   extra="0.9")]
+write_case("VC_Hdr", "Type 9 single ruptures with the hypocentre off centre (HDR)", VC,
+           {"grid_point.dat": (SITE[0] + 0.12, SITE[1] + 0.04, 1, 1, 0.0001, 1.0)})
+
+# VD: NGA-East with and without the ZTOR adjustment, ZTOR bins of 1 km
+#   VD1  as VB3 (top moved to the surface): ZTOR 0
+#   VD2  as VB2 with HDR 0.1: ZTOR = 10 - 0.1 W sin(45) = 9.47 km
+#   VD3, VD4  the VA type-9 grid with and without ZTOR bins
+VD = [source_block("VD1", 9, "grid_point.dat", 60, ([200], [1.0]), 0, 20, 6.0, 6.1, 1, 10,
+                   (-4.0, 1.0), (-888, 112.2 / 15.0 ** 2, 0.0), depth_model="2  0.0  5.0  10.0",
+                   extra="0.5  1.0"),
+      source_block("VD2", 9, "grid_point.dat", 45, ([120], [1.0]), 0, 20, 6.0, 6.1, 1, 20,
+                   (-4.0, 1.0), (-888, 2.0, 0.0), extra="0.1  1.0"),
+      source_block("VD3", 9, "grid_block.dat", 60, STR5, 1, 15, 5.0, 6.5, -999, -999,
+                   (-4.25, 1.0), (-777, -1.931, 0.349), extra="0.5  1.0"),
+      source_block("VD4", 9, "grid_block.dat", 60, STR5, 1, 15, 5.0, 6.5, -999, -999,
+                   (-4.25, 1.0), (-777, -1.931, 0.349))]
+write_case("VD_ZtorAdj", "NGA-East with and without the ZTOR adjustment", VD,
+           {"grid_point.dat": (SITE[0] + 0.12, SITE[1] + 0.04, 1, 1, 0.0001, 1.0),
+            "grid_block.dat": (SITE[0] - 0.5, SITE[1] - 0.5, 10, 10, 0.1, 1.0)}, gmms=GMM_ZTOR)

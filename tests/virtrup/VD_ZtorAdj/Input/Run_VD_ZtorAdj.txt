@@ -1,0 +1,31 @@
+Source_VD_ZtorAdj.txt
+45.4                        version of fault file
+30.0  40.0  -95.0  -85.0     min max lat long (grid sources only)
+1000.  1000.                 maxdist (types 1 and 2)
+NGA-East with and without the ZTOR adjustment
+1  1                        nProb, nAttenType
+0.0  8  0  0                 period, max epsilon, dir flag, pcflag
+8
+0.01  0.03  0.05  0.1  0.2  0.3  0.5  1
+2                           Number of GM Models for Atten Type 1
+-7001  0.0  0.0  0.5  0.0  0  -1  0.6     jcalc, const1, const2, wt, SigVaradd, mixflag, j_sigma, fix_sigma (NGA-East model 1, fixed sigma)
+-7501  0.0  0.0  0.5  0.0  0  -1  0.6     (NGA-East model 1 with the ZTOR adjustment, fixed sigma)
+0                           psCorFlag
+3                           Number of deag mag values
+5  6  7
+4                           Number of deag dist values
+0  10  50  1000
+4                           Number of deag eps values
+-10.  0.  1.  10.
+4                           Number of deag dir values
+0.0  0.10  0.40  2.0
+0                           soil amp
+1                           nSites
+-90.000  35.000  2000.0  0.0  0.0  0.0  0.8  0   site (lon, lat, Vs30, Z1.0, Z1.5, Z2.5, Vrup, FABA)
+VD_ZtorAdj_Site1.out1
+VD_ZtorAdj_Site1.out2
+VD_ZtorAdj_Site1.out3
+VD_ZtorAdj_Site1.out4
+VD_ZtorAdj_Site1.out5
+VD_ZtorAdj_Site1.out6
+VD_ZtorAdj_Site1.out7

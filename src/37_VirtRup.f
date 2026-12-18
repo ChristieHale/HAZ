@@ -9,21 +9,25 @@ c
 c     Instead of the point-source correction (psCorFlag), each earthquake is
 c     modelled as a rectangular rupture (length and width from the source's
 c     area and aspect-ratio relations, width capped at the zone thickness)
-c     centred on its hypocentre and moved along dip, if needed, to fit inside
-c     the zone [top, top + thickness]. For each magnitude and rupture size the
+c     placed with its hypocentre at a fraction HDR of the rupture width below
+c     the top edge (HDR = 0.5, the default, centres it), and moved along dip,
+c     if needed, to fit inside the zone [top, top + thickness]. For each
+c     magnitude and rupture size the
 c     geometry pass (S37_VirtRupDensity) goes over
 c        horizontal distance bin x azimuth sector (10 deg)
 c        x hypocentre depth (the type-3 depth steps and depth model)
 c        x strike (the input strikes; each also with the opposite dip
 c          direction when bothDir = 1)
 c     computes Rrup and Rjb to each rectangle exactly (S37_RectDist), and adds
-c     its rate fraction to a bin of ln(Rrup) of width VR_DLNR. The ground-motion
-c     pass in the main program then loops over the occupied Rrup bins
-c     (nLocX = vrNBin, nLocY = 1), using the rate-weighted mean ln(Rrup), Rjb,
-c     ZTOR and hypocentre depth of each bin.
+c     its rate fraction to a bin of ln(Rrup) of width VR_DLNR, optionally
+c     split further into ZTOR bins of width dZtor (for ZTOR-dependent ground-
+c     motion models). The ground-motion pass in the main program then loops
+c     over the occupied bins (nLocX = vrNBin, nLocY = 1), using the
+c     rate-weighted mean ln(Rrup), Rjb, ZTOR and hypocentre depth of each bin.
 c
-c     NGA-East medians depend on M and Rrup only, so for those models the
-c     binning only approximates Rrup within a bin (about 1%).
+c     NGA-East medians depend on M and Rrup only (plus ZTOR with the ZTOR
+c     adjustment, models 7501-7517), so for those models the binning only
+c     approximates Rrup within a bin (about 1%).
 c ---------------------------------------------------------------------
 
       module vr_mod
@@ -35,10 +39,14 @@ c                 opposite dip direction)
 c     VR_NBIN     number of ln(Rrup) bins; bin k holds
 c                 (k-VR_OFF)*VR_DLNR <= ln(max(Rrup,0.1 km)) < (k-VR_OFF+1)*VR_DLNR
 c     VR_SECT     azimuth sector width (deg)
-      integer VR_MAXSTR, VR_NBIN, VR_OFF, VR_MAXSECT
+c     VR_NZT      max number of ZTOR bins per Rrup bin (ZTOR beyond
+c                 (VR_NZT-1)*dZtor goes in the last one)
+c     VR_NOUT     max number of occupied bins
+      integer VR_MAXSTR, VR_NBIN, VR_OFF, VR_MAXSECT, VR_NZT, VR_NOUT
       real VR_DLNR, VR_SECT
       parameter (VR_MAXSTR=72, VR_NBIN=700, VR_OFF=200, VR_MAXSECT=36,
-     1           VR_DLNR=0.02, VR_SECT=10.0)
+     1           VR_DLNR=0.02, VR_SECT=10.0, VR_NZT=40,
+     2           VR_NOUT=VR_NBIN*VR_NZT)
 
 c     Per source (allocated to MAX_FLT by the fault-file reader)
 c     vrFlag      1 = source type 9 (virtual ruptures), 0 = otherwise
@@ -47,18 +55,21 @@ c     vrBoth      1 = each strike axis also with the opposite dip direction
 c                 (strike + 180 deg), each with half the weight; 0 = as given
 c     vrStr       strike axes (deg clockwise from north; dip to the right)
 c     vrStrWt     weights of the strike axes (sum to 1)
+c     vrHdr       hypocentre position down the rupture width, as a fraction of
+c                 the width from the top edge (0.5 = centred)
+c     vrDZt       ZTOR bin width (km); 0 = no ZTOR bins
       integer, allocatable :: vrFlag(:), vrNStr(:), vrBoth(:)
-      real, allocatable :: vrStr(:,:), vrStrWt(:,:)
+      real, allocatable :: vrStr(:,:), vrStrWt(:,:), vrHdr(:), vrDZt(:)
 
 c     Horizontal rate density of the current source by distance bin and
 c     azimuth sector (S37_CalcDistDensityAz)
       integer vrNSect
       real, allocatable :: vrDens(:,:)
 
-c     Rrup bins of the current rupture (S37_VirtRupDensity)
+c     Occupied (Rrup, ZTOR) bins of the current rupture (S37_VirtRupDensity)
       integer vrNBin
-      real vrW(VR_NBIN), vrRrup(VR_NBIN), vrRjb(VR_NBIN), vrZtor(VR_NBIN),
-     1     vrHypo(VR_NBIN)
+      real vrW(VR_NOUT), vrRrup(VR_NOUT), vrRjb(VR_NOUT), vrZtor(VR_NOUT),
+     1     vrHypo(VR_NOUT)
 
       end module vr_mod
 
@@ -73,14 +84,18 @@ c     fault-file reader before any source is read)
       implicit none
       integer maxFlt
 
-      if ( allocated(vrFlag) ) deallocate ( vrFlag, vrNStr, vrBoth, vrStr, vrStrWt )
+      if ( allocated(vrFlag) ) deallocate ( vrFlag, vrNStr, vrBoth, vrStr, vrStrWt,
+     1     vrHdr, vrDZt )
       allocate ( vrFlag(maxFlt), vrNStr(maxFlt), vrBoth(maxFlt),
-     1           vrStr(maxFlt,VR_MAXSTR), vrStrWt(maxFlt,VR_MAXSTR) )
+     1           vrStr(maxFlt,VR_MAXSTR), vrStrWt(maxFlt,VR_MAXSTR),
+     2           vrHdr(maxFlt), vrDZt(maxFlt) )
       vrFlag = 0
       vrNStr = 0
       vrBoth = 1
       vrStr = 0.
       vrStrWt = 0.
+      vrHdr = 0.5
+      vrDZt = 0.
       return
       end
 
@@ -90,7 +105,12 @@ c ---------------------------------------------------------------------
 
 c     Read the strike distribution of a type-9 source from the fault file
 c     (unit 10), after the grid file name:
-c        nStrike  bothDir         number of strike axes, opposite dip direction flag
+c        nStrike  bothDir  [HDR  [dZtor]]
+c                                 number of strike axes, opposite dip direction
+c                                 flag; optionally the hypocentre position down
+c                                 the rupture width as a fraction from the top
+c                                 edge (default 0.5, centred) and the ZTOR bin
+c                                 width in km (default 0, no ZTOR bins)
 c        strike(1..nStrike)       strike axes (deg)
 c        weight(1..nStrike)       weights
 c     A negative nStrike gives -nStrike axes evenly spaced over 0-180 deg
@@ -100,12 +120,34 @@ c     omitted.
 
       use vr_mod
       implicit none
-      integer iFlt, n, i
-      real span, sum
+      integer iFlt, n, i, ios
+      real span, sum, hdr, dzt
       character*80 fName
+      character*256 line
 
-      read (10,*,err=3001) n, vrBoth(iFlt)
+c     The optional values are taken only if they read as numbers, so a
+c     trailing comment after nStrike and bothDir is still allowed
+      read (10,'(a)',err=3001) line
+      read (line,*,err=3001) n, vrBoth(iFlt)
       if ( vrBoth(iFlt) .ne. 0 .and. vrBoth(iFlt) .ne. 1 ) goto 3001
+c     (a '/' ends a list-directed read without error, leaving the rest as set)
+      hdr = 0.5
+      dzt = 0.
+      read (line,*,iostat=ios) i, i, hdr, dzt
+      if ( ios .ne. 0 ) then
+        hdr = 0.5
+        dzt = 0.
+        read (line,*,iostat=ios) i, i, hdr
+        if ( ios .ne. 0 ) hdr = 0.5
+      endif
+      vrHdr(iFlt) = hdr
+      vrDZt(iFlt) = dzt
+      if ( vrHdr(iFlt) .lt. 0. .or. vrHdr(iFlt) .gt. 1. .or.
+     1     vrDZt(iFlt) .lt. 0. ) then
+        write (*,'( 2x,''Flt file error: HDR must be 0 to 1 and dZtor >= 0 (source type 9)'')')
+        write (*,'( 2x,''From fault segment: '',a80)') fName
+        stop 99
+      endif
       if ( n .eq. 0 .or. abs(n) .gt. VR_MAXSTR ) then
         write (*,'( 2x,''Flt file error: number of strikes (source type 9) must be 1 to '',i3)')
      1        VR_MAXSTR
@@ -230,21 +272,24 @@ c     otherwise 36 sectors over 0-360 deg.
 
 c ---------------------------------------------------------------------
 
-      subroutine S37_RectDist ( ex, ey, zc, sinS, cosS, sinD, cosD, rupLen,
+      subroutine S37_RectDist ( ex, ey, zc, hdr, sinS, cosS, sinD, cosD, rupLen,
      1           rupWidth, zTop, zBot, rrup, rjb, ztor )
 
 c     Distances from the site (at the origin, on the surface) to a
-c     rectangular rupture of length rupLen and down-dip width rupWidth whose
-c     centre is the hypocentre (ex, ey, zc) (x east, y north, z down, km),
-c     moved along dip if needed so that the rupture lies inside [zTop, zBot].
+c     rectangular rupture of length rupLen and down-dip width rupWidth with
+c     the hypocentre (ex, ey, zc) (x east, y north, z down, km) at mid-length
+c     and a fraction hdr of the width below the top edge (hdr = 0.5: the
+c     hypocentre is the centre), moved along dip if needed so that the
+c     rupture lies inside [zTop, zBot].
 c     The strike (sinS, cosS) is clockwise from north, with the rupture
 c     dipping to the right of the strike direction.
 c     Returns Rrup, Rjb and the depth to the top of the rupture.
 
       implicit none
-      real ex, ey, zc, sinS, cosS, sinD, cosD, rupLen, rupWidth, zTop, zBot,
-     1     rrup, rjb, ztor
-      real hz, shift, sd, cx, cy, cz, vx, vy, vz, a, b, qx, qy, qz, L2, W2, wh2
+      real ex, ey, zc, hdr, sinS, cosS, sinD, cosD, rupLen, rupWidth, zTop,
+     1     zBot, rrup, rjb, ztor
+      real hz, shift, sd, cx, cy, cz, vx, vy, vz, a, b, qx, qy, qz, L2, W2, wh2,
+     1     d0, c0x, c0y, c0z
 
       L2 = rupLen/2.
       W2 = rupWidth/2.
@@ -254,17 +299,23 @@ c     Down-dip unit vector (right of strike), z positive down
       vy = -sinS*cosD
       vz = sinD
 
+c     Rupture centre: (0.5 - hdr) widths down dip of the hypocentre
+      d0 = (0.5 - hdr)*rupWidth
+      c0x = ex + d0*vx
+      c0y = ey + d0*vy
+      c0z = zc + d0*vz
+
 c     Move the rupture along dip so that it fits inside the zone
       hz = W2*sinD
       shift = 0.
-      if ( zc - hz .lt. zTop ) shift = zTop - (zc - hz)
-      if ( zc + hz + shift .gt. zBot ) shift = zBot - (zc + hz)
-      if ( zc - hz + shift .lt. zTop ) shift = zTop - (zc - hz)
+      if ( c0z - hz .lt. zTop ) shift = zTop - (c0z - hz)
+      if ( c0z + hz + shift .gt. zBot ) shift = zBot - (c0z + hz)
+      if ( c0z - hz + shift .lt. zTop ) shift = zTop - (c0z - hz)
       sd = 0.
       if ( sinD .gt. 1.e-6 ) sd = shift / sinD
-      cx = ex + sd*vx
-      cy = ey + sd*vy
-      cz = zc + sd*vz
+      cx = c0x + sd*vx
+      cy = c0y + sd*vy
+      cz = c0z + sd*vz
       ztor = cz - hz
 
 c     Rrup: closest point on the rectangle (clamped local coordinates)
@@ -298,9 +349,10 @@ c ---------------------------------------------------------------------
      2           iDepthModel, depthParam, distmax )
 
 c     Geometry pass for a type-9 source: the rate fraction of the source in
-c     each ln(Rrup) bin for one magnitude and rupture size, with the
-c     rate-weighted mean ln(Rrup), Rjb, ZTOR and hypocentre depth of each
-c     bin (vrNBin, vrW, vrRrup, vrRjb, vrZtor, vrHypo in vr_mod).
+c     each ln(Rrup) bin (split into ZTOR bins of width vrDZt when vrDZt > 0)
+c     for one magnitude and rupture size, with the rate-weighted mean
+c     ln(Rrup), Rjb, ZTOR and hypocentre depth of each bin (vrNBin, vrW,
+c     vrRrup, vrRjb, vrZtor, vrHypo in vr_mod).
 c     The horizontal distance bins, depth steps and depth probabilities are
 c     those of source type 3 (S28_nLocYcells, S13_CalcDepthProb).
 c     Ruptures with both Rrup and Rjb beyond distmax are left out.
@@ -313,12 +365,19 @@ c     Ruptures with both Rrup and Rjb beyond distmax are left out.
       real distDensity(MAX_DIST1), xStep, yStep, thick, top, dip, rupLen,
      1     rupWidth, depthParam(MAX_FLT,3), distmax
 
-      integer iLocX, iLocY, nLocY, iSec, iS, nS, k
+      integer iLocX, iLocY, nLocY, iSec, iS, nS, k, kz
       real r_horiz, xs, ys, pLocY(MAXFLT_AS), sinS(2*VR_MAXSTR),
      1     cosS(2*VR_MAXSTR), wS(2*VR_MAXSTR), sinD, cosD, az, ex, ey, zc,
-     2     rrup, rjb, ztor, zBot, st, pi
-      real*8 w0, w1, w, accW(VR_NBIN), accLnR(VR_NBIN), accRjb(VR_NBIN),
-     1       accZtor(VR_NBIN), accHypo(VR_NBIN)
+     2     rrup, rjb, ztor, zBot, st, pi, hdr, dzt
+      real*8 w0, w1, w
+      real*8, allocatable, save :: accW(:,:), accLnR(:,:), accRjb(:,:),
+     1       accZtor(:,:), accHypo(:,:)
+
+      if ( .not. allocated(accW) ) allocate ( accW(VR_NBIN,VR_NZT),
+     1     accLnR(VR_NBIN,VR_NZT), accRjb(VR_NBIN,VR_NZT),
+     2     accZtor(VR_NBIN,VR_NZT), accHypo(VR_NBIN,VR_NZT) )
+      hdr = vrHdr(iFlt)
+      dzt = vrDZt(iFlt)
 
       pi = 3.1415926
       sinD = sin(abs(dip)*pi/180.)
@@ -342,11 +401,19 @@ c     Strikes, each also with the opposite dip direction if bothDir = 1
         endif
       enddo
 
-      accW = 0.d0
-      accLnR = 0.d0
-      accRjb = 0.d0
-      accZtor = 0.d0
-      accHypo = 0.d0
+      if ( dzt .gt. 0. ) then
+        accW = 0.d0
+        accLnR = 0.d0
+        accRjb = 0.d0
+        accZtor = 0.d0
+        accHypo = 0.d0
+      else
+        accW(:,1) = 0.d0
+        accLnR(:,1) = 0.d0
+        accRjb(:,1) = 0.d0
+        accZtor(:,1) = 0.d0
+        accHypo(:,1) = 0.d0
+      endif
 
       do iLocX=1,nLocXAS
         if ( distDensity(iLocX) .eq. 0. ) cycle
@@ -400,33 +467,38 @@ c       Horizontal distance and depth step of this bin (as S28_nLocYcells)
             zc = top + (iLocY-0.5)*ys
             w1 = w0*pLocY(iLocY)
             do iS=1,nS
-              call S37_RectDist ( ex, ey, zc, sinS(iS), cosS(iS), sinD, cosD,
-     1             rupLen, rupWidth, top, zBot, rrup, rjb, ztor )
+              call S37_RectDist ( ex, ey, zc, hdr, sinS(iS), cosS(iS), sinD,
+     1             cosD, rupLen, rupWidth, top, zBot, rrup, rjb, ztor )
               if ( rrup .gt. distmax .and. rjb .gt. distmax ) cycle
               k = floor( log(max(rrup,0.1))/VR_DLNR ) + VR_OFF
               k = max( 1, min( VR_NBIN, k ) )
+              kz = 1
+              if ( dzt .gt. 0. ) kz = min( VR_NZT, floor( max(ztor,0.)/dzt ) + 1 )
               w = w1*wS(iS)
-              accW(k) = accW(k) + w
-              accLnR(k) = accLnR(k) + w*log(max(rrup,0.1))
-              accRjb(k) = accRjb(k) + w*rjb
-              accZtor(k) = accZtor(k) + w*ztor
-              accHypo(k) = accHypo(k) + w*zc
+              accW(k,kz) = accW(k,kz) + w
+              accLnR(k,kz) = accLnR(k,kz) + w*log(max(rrup,0.1))
+              accRjb(k,kz) = accRjb(k,kz) + w*rjb
+              accZtor(k,kz) = accZtor(k,kz) + w*ztor
+              accHypo(k,kz) = accHypo(k,kz) + w*zc
             enddo
           enddo
         enddo
       enddo
 
-c     Occupied bins, nearest first
+c     Occupied bins, nearest first (shallowest first within an Rrup bin)
       vrNBin = 0
       do k=1,VR_NBIN
-        if ( accW(k) .gt. 0.d0 ) then
-          vrNBin = vrNBin + 1
-          vrW(vrNBin) = accW(k)
-          vrRrup(vrNBin) = exp( accLnR(k)/accW(k) )
-          vrRjb(vrNBin) = min( accRjb(k)/accW(k), vrRrup(vrNBin) )
-          vrZtor(vrNBin) = accZtor(k)/accW(k)
-          vrHypo(vrNBin) = accHypo(k)/accW(k)
-        endif
+        do kz=1,VR_NZT
+          if ( accW(k,kz) .gt. 0.d0 ) then
+            vrNBin = vrNBin + 1
+            vrW(vrNBin) = accW(k,kz)
+            vrRrup(vrNBin) = exp( accLnR(k,kz)/accW(k,kz) )
+            vrRjb(vrNBin) = min( accRjb(k,kz)/accW(k,kz), vrRrup(vrNBin) )
+            vrZtor(vrNBin) = accZtor(k,kz)/accW(k,kz)
+            vrHypo(vrNBin) = accHypo(k,kz)/accW(k,kz)
+          endif
+          if ( dzt .eq. 0. ) exit
+        enddo
       enddo
 
       return

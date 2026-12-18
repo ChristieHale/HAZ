@@ -8545,6 +8545,16 @@ C        Now call for the Ramos-Sepulveda et al. (2024) adjustment
          lnY = lnYHR + lnsiteAmp + lnAdj
          attenname = 'NGAEast_2018_MedianModel_No'//trim(adjustl(number))//'_with_S20_H20_RS24Adj'
        endif
+c--------NGA-East 2018 Models with the NGA-East ZTOR adjustment (Section 13.2, App. H.3)
+c      Model Numbers 7501 - 7517
+       if ( jcalc .ge. 7501 .and. jcalc .le. 7517 ) then
+         imod = jcalc - 7500
+         write(number, '(i0)') imod
+         call S34_NGAEast_Med ( mag, rupDist, specT, imod, period2, lnOrig, iflag )
+         call S34_NGAEast_ZtorAdj ( mag, depthTop, specT, lnAdj, iflag )
+         lnY = lnOrig + lnAdj
+         attenname = 'NGAEast_2018_MedianModel_No'//trim(adjustl(number))//'_with_ZTOR_adjustment'
+       endif
 c     Check for valid jcalc
       if ( lnY .gt. 1.0e10 ) then
          write (*,'( 2x,''invalid jcalc:'',i7,3f10.4,e12.4,f12.4)') jcalc, mag,

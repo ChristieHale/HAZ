@@ -494,3 +494,104 @@ c     Combine base adjustment with stiff site modification
 
       return
       end
+
+c ---------------------------------------------------------------------
+c ** Goulet et al., 2018 (PEER Report 2018/08), Section 13.2 and App. H.3 **
+c    ZTOR adjustment to the NGA-East median models (Eqs. 13-4 to 13-7)
+c
+c    ln SA(M, R, ZTOR) = ln SA(M, R) + f_M(M, f) * dZTOR
+c
+c    f_M = b1                       M <= 5.0
+c        = b1 + b2 (M - 5.0)/1.5    5.0 < M <= 6.5
+c        = b1 + b2                  M > 6.5
+c    with b1, b2 from Table 13-3 (H.7.3_Depth_Effects/F_Ztor_M_coeff.csv),
+c    linear in ln(frequency) between the table frequencies, the 0.1 Hz
+c    values below 0.1 Hz and the 10 Hz values (= PGA) above 10 Hz;
+c
+c    dZTOR = ZTOR - (E - 2)                     ZTOR < E - 2
+c          = 0                                  E - 2 <= ZTOR <= E + 2
+c          = max( min(10, ZTOR) - (E + 2), 0 )  ZTOR > E + 2
+c    with E = E(ZTOR | M) from Table 13-6, linear in M (10 km below M 4.5,
+c    0 above M 7.5). The floor at 0 keeps the cap at 10 km from giving a
+c    negative dZTOR when E + 2 > 10 (M < 5.1).
+c ---------------------------------------------------------------------
+      subroutine S34_NGAEast_ZtorAdj ( m, ztor, specT, lnadj, iflag )
+
+      implicit none
+      integer NF, NE
+      parameter (NF=16, NE=10)
+      integer iflag, i
+      real m, ztor, specT, lnadj, f, b1, b2, x, fm, e, dz
+      real freq(NF), cb1(NF), cb2(NF), em(NE), ez(NE)
+
+      data freq / 0.1, 0.133, 0.2, 0.25, 0.333, 0.5, 0.667, 1.0, 1.333, 2.0,
+     1            2.5, 3.333, 4.0, 5.0, 6.67, 10.0 /
+      data cb1 / -0.01653, -0.01653, -0.01653, -0.01653, -0.01351, -0.00607,
+     1           -0.00111, 0.00479, 0.01003, 0.02279, 0.03069, 0.03958,
+     2           0.04658, 0.05346, 0.05346, 0.05346 /
+      data cb2 / 0.0173, 0.0173, 0.0173, 0.0173, 0.02875, 0.03055, 0.03174,
+     1           0.02996, 0.02646, 0.0161, 0.00821, -0.00069, -0.00768,
+     2           -0.01457, -0.01457, -0.01457 /
+      data em / 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.2 /
+      data ez / 10.0, 10.0, 8.9, 8.0, 6.7, 4.3, 2.0, 0.0, 0.0, 0.0 /
+
+c     Coefficients at the requested frequency
+      if ( specT .eq. -1.0 ) then
+c       PGV
+        b1 = 0.03693
+        b2 = -0.01011
+      else
+        if ( specT .le. 0.0 ) then
+          f = freq(NF)
+        else
+          f = 1.0/specT
+        endif
+        if ( f .le. freq(1) ) then
+          b1 = cb1(1)
+          b2 = cb2(1)
+        elseif ( f .ge. freq(NF) ) then
+          b1 = cb1(NF)
+          b2 = cb2(NF)
+        else
+          do i=1,NF-1
+            if ( f .le. freq(i+1) ) exit
+          enddo
+          x = log(f/freq(i)) / log(freq(i+1)/freq(i))
+          b1 = cb1(i) + x*(cb1(i+1) - cb1(i))
+          b2 = cb2(i) + x*(cb2(i+1) - cb2(i))
+        endif
+      endif
+
+c     Magnitude scaling f_M
+      if ( m .le. 5.0 ) then
+        fm = b1
+      elseif ( m .le. 6.5 ) then
+        fm = b1 + b2*(m - 5.0)/1.5
+      else
+        fm = b1 + b2
+      endif
+
+c     Expected ZTOR for this magnitude (Table 13-6)
+      if ( m .le. em(1) ) then
+        e = ez(1)
+      elseif ( m .ge. em(NE) ) then
+        e = ez(NE)
+      else
+        do i=1,NE-1
+          if ( m .le. em(i+1) ) exit
+        enddo
+        e = ez(i) + (m - em(i))*(ez(i+1) - ez(i))/(em(i+1) - em(i))
+      endif
+
+c     dZTOR
+      if ( ztor .lt. e - 2.0 ) then
+        dz = ztor - (e - 2.0)
+      elseif ( ztor .gt. e + 2.0 ) then
+        dz = max( min(10.0, ztor) - (e + 2.0), 0.0 )
+      else
+        dz = 0.0
+      endif
+
+      lnadj = fm*dz
+      return
+      end

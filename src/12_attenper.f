@@ -2391,6 +2391,15 @@ c     Model Numbers 7401 - 7417
         maxaper = 10.0
       endif
 
+c *** PEER NGAEast Models with the NGA-East ZTOR adjustment *****
+c     Goulet et al., 2018 (PEER Report 2018/08), Section 13.2 and App. H.3
+c     Model Numbers 7501 - 7517
+      if (jcalc .ge. 7501 .and. jcalc .le. 7517) then
+        anper = 25
+        minaper = 0.01
+        maxaper = 10.0
+      endif
+
 C *** Abrahamson and Gulerce (AG) 2020 Subduction model ****
 C     Model Numbers = 390-399, 1398, 2398, 2392
 C     Model Numbers = 390-399
