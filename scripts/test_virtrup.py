@@ -20,6 +20,17 @@ two out1 curves (fixed sigma) and compared with Eqs. 13-4 to 13-7; for the
 gridded source the ZTOR bins must leave the plain-median hazard unchanged.
 Needs the NGA-East median tables: NGAEAST_TABLES, or the RTest11 link
 tests/reference/RTest11/Input/H.7.1_Median_Models; skipped otherwise.
+
+VE_PolySingle: source type 10 (polygon with virtual ruptures) with one
+epicentre and one rupture per source, Rrup computed here; VE2 is far enough
+east of the site that the rupture's strike must be taken at the rupture.
+
+VE_PolyEdges: type 10 with leaky edges, strict edges, one strict edge, and a
+zone narrower than the rupture; the nearest rupture must stop at a strict edge
+(or, cut, reach it exactly) and the rate must be unchanged.
+
+Strikes are geographic: the tests turn each into the site frame by the angle
+between north at the rupture and the frame's y axis, as HAZ does.
 """
 
 import math
@@ -96,18 +107,44 @@ def project(lon, lat):
     return d * math.sin(b), d * math.cos(b)
 
 
-def rupture_rrup(strike, dip, thick, zc, aspect, hdr=0.5, ztor=False):
+def unproject(x, y):
+    """Longitude and latitude of site-frame (x, y) km (inverse of project)."""
+    d, b = math.hypot(x, y) / 6371.0, math.atan2(x, y)
+    p1, l1 = math.radians(SITE[1]), math.radians(SITE[0])
+    p2 = math.asin(math.sin(p1) * math.cos(d) + math.cos(p1) * math.sin(d) * math.cos(b))
+    l2 = l1 + math.atan2(math.sin(b) * math.sin(d) * math.cos(p1), math.cos(d) - math.sin(p1) * math.sin(p2))
+    return math.degrees(l2), math.degrees(p2)
+
+
+def north_angle(lon, lat):
+    """Angle (deg, clockwise) from the site frame's y axis to north at (lon, lat)."""
+    x1, y1 = project(lon, lat)
+    x2, y2 = project(lon, lat + 1e-3)
+    return math.degrees(math.atan2(x2 - x1, y2 - y1))
+
+
+def rupture_rrup(strike, dip, thick, zc, aspect, hdr=0.5, ztor=False, epi=None, mag=MAG,
+                 area_a=-4.0, geographic=True):
     """Rrup (or, with ztor=True, the depth to the top) of the single rupture of
-    a VB, VC or VD source; hdr: hypocentre position down the width from the top."""
-    # Epicentre: the cell's one 1 km sub-cell, at the centre of its 1 km
-    # distance bin and 10 deg azimuth sector (bothDir = 0: 36 sectors)
-    gx, gy = project(*CELL)
-    x, y = gx + 0.5, gy + 0.5
-    r = int(math.hypot(x, y)) + 0.5
-    az = math.radians((int((math.degrees(math.atan2(x, y)) % 360) / 10) + 0.5) * 10)
-    ex, ey = r * math.sin(az), r * math.cos(az)
-    # Rupture size: area 10^(-4 + M), constant aspect ratio, width capped at the thickness
-    area = 10 ** (-4.0 + MAG)
+    a VB, VC, VD or VE source; hdr: hypocentre position down the width from the
+    top; epi: the epicentre's longitude and latitude (type 10; default the VB
+    cell's type-9 epicentre); area 10^(area_a + mag); geographic=False takes
+    the strike at the site instead of at the rupture."""
+    if epi is None:
+        # Epicentre: the cell's one 1 km sub-cell, at the centre of its 1 km
+        # distance bin and 10 deg azimuth sector (bothDir = 0: 36 sectors)
+        gx, gy = project(*CELL)
+        x, y = gx + 0.5, gy + 0.5
+        r = int(math.hypot(x, y)) + 0.5
+        az = math.radians((int((math.degrees(math.atan2(x, y)) % 360) / 10) + 0.5) * 10)
+        ex, ey = r * math.sin(az), r * math.cos(az)
+        epi = unproject(ex, ey)
+    else:
+        ex, ey = project(*epi)
+    if geographic:
+        strike = strike + north_angle(*epi)
+    # Rupture size: constant aspect ratio, width capped at the thickness
+    area = 10 ** (area_a + mag)
     w = min(math.sqrt(area / aspect), thick / math.sin(math.radians(dip)))
     length = area / w
     # Rectangle with the hypocentre hdr widths below its top edge, moved down
@@ -123,7 +160,7 @@ def rupture_rrup(strike, dip, thick, zc, aspect, hdr=0.5, ztor=False):
         c = c - ((bot - thick) / math.sin(dp)) * v
     if ztor:
         return float(c[2] - w / 2 * math.sin(dp))
-    s = np.linspace(-length / 2, length / 2, 1501)
+    s = np.linspace(-length / 2, length / 2, max(1501, int(length / 0.01)))
     t = np.linspace(-w / 2, w / 2, 1501)
     pts = c[None, None, :] + s[:, None, None] * u + t[None, :, None] * v
     return float(np.sqrt((pts ** 2).sum(-1)).min())
@@ -211,3 +248,56 @@ def test_ztor_adjustment(tmp_path):
     # ZTOR bins alone do not change the plain-median hazard of the gridded source
     r = c[(3, 1)] / c[(4, 1)]
     assert np.all(np.abs(r - 1) < 0.005), r
+
+
+def test_poly_single(tmp_path):
+    m = run_case("VE_PolySingle", tmp_path)
+    dmin = {f["name"].strip(): f["dist_min"] for f in m["faults"]}
+    # one epicentre per source: the mean of the polygon's vertices
+    epi1 = (SITE[0] + 0.121, SITE[1] + 0.041)
+    epi2 = (SITE[0] + 3.001, SITE[1] + 0.501)
+    expect = {
+        "VE1": rupture_rrup(30, 90, 20, 10.0, 2.0, epi=epi1),
+        "VE2": rupture_rrup(160, 90, 10, 5.0, 50.0, epi=epi2, mag=7.95, area_a=-4.4),
+    }
+    # the strike must be taken at the rupture for VE2
+    assert abs(expect["VE2"] - rupture_rrup(160, 90, 10, 5.0, 50.0, epi=epi2, mag=7.95, area_a=-4.4,
+                                            geographic=False)) > 1.0
+    for name, d in expect.items():
+        assert abs(dmin[name] - d) <= 0.05 + 0.002 * d, (name, dmin[name], d)
+
+
+def seg_dist(p, a, b):
+    """Distance from point p to the segment a-b (2-D)."""
+    p, a, b = (np.asarray(v, float) for v in (p, a, b))
+    t = np.clip((p - a) @ (b - a) / ((b - a) @ (b - a)), 0, 1)
+    return float(np.hypot(*(a + t * (b - a) - p)))
+
+
+def test_poly_edges(tmp_path):
+    m = run_case("VE_PolyEdges", tmp_path)
+    assert m["ampl"][0] == pytest.approx(1e-5)
+    f = {x["name"].strip(): x for x in m["faults"]}
+    # every rupture exceeds 1e-5 g: the hazard there is the rate (0.01)
+    for name in ("VE3", "VE4", "VE5", "VE6", "VE7", "VE8", "VE9"):
+        assert f[name]["rate"][0] == pytest.approx(0.01, rel=2e-4), name
+    # zone from 20 km east of the site; E-W ruptures 29.7 km long, 2 km lattice;
+    # out3 gives the nearest Rrup bin's mean (bins of 2%) to 0.1 km
+    half, step = 891.25 / 30.0 / 2, 2.0
+    tol = 0.1 + 0.02 * 20
+    assert 20 - half - tol <= f["VE3"]["dist_min"] <= 20 - half + step + tol  # leaky: sticks out
+    for name in ("VE4", "VE5"):                                               # strict west edge
+        assert 20 - 0.1 <= f[name]["dist_min"] <= 20 + step + tol, name
+    assert abs(f["VE6"]["dist_min"] - 20) <= tol                              # cut to the zone
+    assert abs(f["VE9"]["dist_min"] - 20) <= tol                              # west end on the edge
+    # VE8: the cut ruptures span the zone along strike, so the nearest is within
+    # a lattice step of the zone's nearest point (none outside the zone)
+    sys_path = os.path.join(CASES, "VE_PolyEdges", "Input", "Source_VE_PolyEdges.txt")
+    with open(sys_path) as fh:
+        txt = fh.read().split("\nVE8\n")[2].split("\n")
+    nv = int(txt[3].split()[0])
+    poly = [project(*map(float, txt[4 + k].split()[:2])) for k in range(nv)]
+    d_zone = min(seg_dist((0.0, 0.0), poly[k], poly[k + 1]) for k in range(nv - 1))
+    assert d_zone - 0.1 <= f["VE8"]["dist_min"] <= d_zone + step + 0.1 + 0.02 * d_zone, (f["VE8"]["dist_min"], d_zone)
+    # strict edges move rate away from the site
+    assert f["VE4"]["rate"][-1] < f["VE3"]["rate"][-1]

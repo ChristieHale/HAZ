@@ -131,6 +131,7 @@ c     Loop Over Number of Sites
 
 c      Read site coordinates and properties
        read (13,*,err=2101) SiteX, SiteY, vs, depthvs10, depthvs15, D25, vrup, forearc
+       call S37_SetSite ( SiteX, SiteY, iCoor )
 
 c      Read site-specific site amplification
        if ( soilAmpFlag .eq. 1 ) then
@@ -276,6 +277,12 @@ c        Compute horizontal distance density function for areal sources (polygon
          if ( sourceType(iFlt) .eq. 2 ) then
            call S14_CalcDistDensity (nPts, xFlt, yFlt, distDensity,
      1         xStep(iFlt), nLocXAS, x0, y0, sampleStep(iFlt), VarXstepFlag(iFlt))
+c          Source type 10: the epicentre lattice and strict edges in this
+c          site's frame
+           if ( vrFlag(iFlt) .eq. 2 )
+     1       call S37_PolySetup ( iFlt, nfp(iFlt), fLong(iFlt,1,1:nfp(iFlt)),
+     2             fLat(iFlt,1,1:nfp(iFlt)), xFlt(1,1:nfp(iFlt)),
+     3             yFlt(1,1:nfp(iFlt)), sampleStep(iFlt) )
          elseif ( sourceType(iFlt) .eq. 3 ) then
            call S14_CalcDistDensity1 ( iFlt, grid_a, grid_x, grid_y, grid_dx,
      1             grid_dy, grid_n, distDensity, xStep(iFlt), nLocXAS,
@@ -405,6 +412,13 @@ c       loops below then run over the Rrup bins (nLocX bins, nLocY = 1).
      3         VarYstepFlag(iFlt), iDepthModel(iFlt), depthParam,
      4         distmax(distmaxType(iFlt)) )
           nLocX = vrNBin
+        elseif ( vrFlag(iFlt) .eq. 2 ) then
+          call S37_PolyRupDensity ( iFlt, yStep(iFlt),
+     1         faultWidth(iFlt,iFltWidth), grid_top(iFlt,1),
+     2         dip(iFlt,iFltWidth), rupLen, rupWidth, VarYstepFlag(iFlt),
+     3         iDepthModel(iFlt), depthParam, distmax(distmaxType(iFlt)),
+     4         sampleStep(iFlt) )
+          nLocX = vrNBin
         endif
 
 c           Integrate Over Rupture Location - along strike (aleatory)
@@ -413,7 +427,7 @@ c           This is along strike for faults and epicentral distance for source z
 
             do 650 iLocX = 1, nLocX
 
-               if ( vrFlag(iFlt) .eq. 1 ) then
+               if ( vrFlag(iFlt) .ge. 1 ) then
                  pLocX = vrW(iLocX)
                  nLocY = 1
                  pLocY(1) = 1.
@@ -453,8 +467,8 @@ c            Integrate Over Rupture Location - Down Dip (aleatory)
 
 c            Find the Closest Distances for this rupture
 c            Pass along fault grid locations for calculation of HW and Rx values within CalcDist subroutine.
-c            Source type 9: the distances of Rrup bin iLocX.
-             if ( vrFlag(iFlt) .eq. 1 ) then
+c            Source types 9 and 10: the distances of Rrup bin iLocX.
+             if ( vrFlag(iFlt) .ge. 1 ) then
                call S37_VirtRupDist ( iLocX, mindepth(iFlt), dip(iFlt,iFltWidth),
      1             hypoDepth, distJB, distRup, ZTOR, distSeismo, distepi, disthypo,
      2             dipavgd, Rx, Ry, Ry0, HWFlag )

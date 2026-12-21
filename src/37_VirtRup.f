@@ -28,6 +28,30 @@ c
 c     NGA-East medians depend on M and Rrup only (plus ZTOR with the ZTOR
 c     adjustment, models 7501-7517), so for those models the binning only
 c     approximates Rrup within a bin (about 1%).
+c
+c     Source type 10: areal source zone (polygon) with virtual finite
+c     ruptures. Its input is that of source type 2 plus, after the polygon
+c     vertices, the type-9 strike lines (S37_RdStrikes) and one line of edge
+c     flags (S37_RdEdges): 1 = strict (ruptures may not extend beyond the
+c     edge), 0 = leaky (the epicentre is inside, the rupture may extend
+c     beyond). It is stored as source type 2 with vrFlag = 2. The zone is
+c     filled with a lattice of epicentres (spacing = the source's sample
+c     step), defined in geographic coordinates so the ruptures are the same
+c     at every site. For each magnitude and rupture size the geometry pass
+c     (S37_PolyRupDensity) goes over every epicentre x hypocentre depth x
+c     strike, with the exact rupture position, and bins the ruptures as for
+c     type 9. With strict edges, for each strike only the ruptures that lie
+c     inside the strict edges are kept and their rates scaled up so the
+c     rate is unchanged (ruptures uniform among the positions that fit); if
+c     no rupture fits, the ruptures on the longest chords along strike are
+c     used, cut to the chord.
+c
+c     Strikes are clockwise from north at the rupture (geographic). With
+c     latitude/longitude input each is turned into the site's map frame
+c     (azimuthal equidistant about the site, S20_ConvertCoordinates2) by the
+c     angle between north at the rupture and the frame's y axis, so all
+c     sites see the same ruptures. For type 9 the angle is taken at the
+c     centre of each distance bin and azimuth sector.
 c ---------------------------------------------------------------------
 
       module vr_mod
@@ -42,14 +66,17 @@ c     VR_SECT     azimuth sector width (deg)
 c     VR_NZT      max number of ZTOR bins per Rrup bin (ZTOR beyond
 c                 (VR_NZT-1)*dZtor goes in the last one)
 c     VR_NOUT     max number of occupied bins
-      integer VR_MAXSTR, VR_NBIN, VR_OFF, VR_MAXSECT, VR_NZT, VR_NOUT
+c     VR_MAXEDGE  max number of polygon edges (source type 10)
+      integer VR_MAXSTR, VR_NBIN, VR_OFF, VR_MAXSECT, VR_NZT, VR_NOUT,
+     1        VR_MAXEDGE
       real VR_DLNR, VR_SECT
       parameter (VR_MAXSTR=72, VR_NBIN=700, VR_OFF=200, VR_MAXSECT=36,
      1           VR_DLNR=0.02, VR_SECT=10.0, VR_NZT=40,
-     2           VR_NOUT=VR_NBIN*VR_NZT)
+     2           VR_NOUT=VR_NBIN*VR_NZT, VR_MAXEDGE=100)
 
 c     Per source (allocated to MAX_FLT by the fault-file reader)
-c     vrFlag      1 = source type 9 (virtual ruptures), 0 = otherwise
+c     vrFlag      1 = source type 9 (gridded, virtual ruptures),
+c                 2 = source type 10 (polygon, virtual ruptures), 0 = otherwise
 c     vrNStr      number of strike axes
 c     vrBoth      1 = each strike axis also with the opposite dip direction
 c                 (strike + 180 deg), each with half the weight; 0 = as given
@@ -58,13 +85,46 @@ c     vrStrWt     weights of the strike axes (sum to 1)
 c     vrHdr       hypocentre position down the rupture width, as a fraction of
 c                 the width from the top edge (0.5 = centred)
 c     vrDZt       ZTOR bin width (km); 0 = no ZTOR bins
-      integer, allocatable :: vrFlag(:), vrNStr(:), vrBoth(:)
+c     vrNEdge     number of polygon edges (source type 10)
+c     vrStrict    edge flags: 1 = strict, 0 = leaky (edge i joins vertices
+c                 i and i+1; the last edge closes the polygon)
+      integer, allocatable :: vrFlag(:), vrNStr(:), vrBoth(:), vrNEdge(:),
+     1        vrStrict(:,:)
       real, allocatable :: vrStr(:,:), vrStrWt(:,:), vrHdr(:), vrDZt(:)
 
+c     Epicentre lattice of each type-10 source (site independent): longitude
+c     and latitude (or x, y in km), and rate fractions (sum to 1)
+      type vr_lattice
+        integer :: n = 0
+        real*8, allocatable :: lon(:), lat(:)
+        real, allocatable :: w(:)
+      end type vr_lattice
+      type(vr_lattice), allocatable :: vrLatt(:)
+
+c     Current site (S37_SetSite): coordinates, and 1 if they are longitude
+c     and latitude (iCoor = 1), so strikes are turned into the site frame
+      integer vrGeo
+      real*8 vrSiteLon, vrSiteLat
+
 c     Horizontal rate density of the current source by distance bin and
-c     azimuth sector (S37_CalcDistDensityAz)
+c     azimuth sector, and the cosine and sine of the angle from the site
+c     frame's y axis to north at the centre of each bin
+c     (S37_CalcDistDensityAz)
       integer vrNSect
-      real, allocatable :: vrDens(:,:)
+      real, allocatable :: vrDens(:,:), vrGc(:,:), vrGs(:,:)
+
+c     Current type-10 source in the site frame (S37_PolySetup): epicentres,
+c     their horizontal distance, rate fraction and north angle (cos, sin),
+c     the polygon (vrNV edges, closed) and the strict edges
+      integer vrNP, vrNSE, vrNV
+      real vpvX(VR_MAXEDGE+1), vpvY(VR_MAXEDGE+1)
+      real, allocatable :: vpX(:), vpY(:), vpR(:), vpW(:), vpCg(:), vpSg(:)
+      real vsX1(VR_MAXEDGE), vsY1(VR_MAXEDGE), vsX2(VR_MAXEDGE),
+     1     vsY2(VR_MAXEDGE)
+
+c     Accumulators of the geometry pass, by ln(Rrup) bin and ZTOR bin
+      real*8, allocatable :: accW(:,:), accLnR(:,:), accRjb(:,:),
+     1       accZtor(:,:), accHypo(:,:)
 
 c     Occupied (Rrup, ZTOR) bins of the current rupture (S37_VirtRupDensity)
       integer vrNBin
@@ -85,10 +145,16 @@ c     fault-file reader before any source is read)
       integer maxFlt
 
       if ( allocated(vrFlag) ) deallocate ( vrFlag, vrNStr, vrBoth, vrStr, vrStrWt,
-     1     vrHdr, vrDZt )
+     1     vrHdr, vrDZt, vrNEdge, vrStrict, vrLatt )
       allocate ( vrFlag(maxFlt), vrNStr(maxFlt), vrBoth(maxFlt),
      1           vrStr(maxFlt,VR_MAXSTR), vrStrWt(maxFlt,VR_MAXSTR),
-     2           vrHdr(maxFlt), vrDZt(maxFlt) )
+     2           vrHdr(maxFlt), vrDZt(maxFlt), vrNEdge(maxFlt),
+     3           vrStrict(maxFlt,VR_MAXEDGE), vrLatt(maxFlt) )
+      vrNEdge = 0
+      vrStrict = 0
+      vrGeo = 0
+      vrSiteLon = 0.d0
+      vrSiteLat = 0.d0
       vrFlag = 0
       vrNStr = 0
       vrBoth = 1
@@ -144,7 +210,7 @@ c     (a '/' ends a list-directed read without error, leaving the rest as set)
       vrDZt(iFlt) = dzt
       if ( vrHdr(iFlt) .lt. 0. .or. vrHdr(iFlt) .gt. 1. .or.
      1     vrDZt(iFlt) .lt. 0. ) then
-        write (*,'( 2x,''Flt file error: HDR must be 0 to 1 and dZtor >= 0 (source type 9)'')')
+        write (*,'( 2x,''Flt file error: HDR must be 0 to 1 and dZtor >= 0 (source type 9 or 10)'')')
         write (*,'( 2x,''From fault segment: '',a80)') fName
         stop 99
       endif
@@ -179,13 +245,13 @@ c     (a '/' ends a list-directed read without error, leaving the rest as set)
       vrNStr(iFlt) = n
       return
 
- 3001 write (*,'( 2x,''Flt file error: nStrike, bothDir (source type 9)'')')
+ 3001 write (*,'( 2x,''Flt file error: nStrike, bothDir (source type 9 or 10)'')')
       write (*,'( 2x,''From fault segment: '',a80)') fName
       stop 99
- 3002 write (*,'( 2x,''Flt file error: strikes (source type 9)'')')
+ 3002 write (*,'( 2x,''Flt file error: strikes (source type 9 or 10)'')')
       write (*,'( 2x,''From fault segment: '',a80)') fName
       stop 99
- 3003 write (*,'( 2x,''Flt file error: strike weights (source type 9)'')')
+ 3003 write (*,'( 2x,''Flt file error: strike weights (source type 9 or 10)'')')
       write (*,'( 2x,''From fault segment: '',a80)') fName
       stop 99
       end
@@ -198,9 +264,10 @@ c ---------------------------------------------------------------------
 c     Rate density by horizontal distance bin and azimuth sector, as
 c     S14_CalcDistDensity1 (same sub-cells, same distance bins, same
 c     normalisation) with the azimuth of each sub-cell from the site.
-c     With bothDir = 1 every rupture set is symmetric under a 180 deg
-c     rotation, so azimuths are folded to 0-180 deg (18 sectors);
-c     otherwise 36 sectors over 0-360 deg.
+c     With bothDir = 1 and x, y input every rupture set is symmetric under a
+c     180 deg rotation, so azimuths are folded to 0-180 deg (18 sectors);
+c     otherwise 36 sectors over 0-360 deg. With latitude and longitude the
+c     angle to north at the centre of each bin is set too (vrGc, vrGs).
 
       use vr_mod
       implicit none
@@ -209,17 +276,21 @@ c     otherwise 36 sectors over 0-360 deg.
       integer grid_n(MAX_FLT), iFlt, i, nx, ny, ix, iy, iBin, iSec,
      1        VarXstepFlag
       real grid_a(MAX_FLT,MAX_GRID), grid_x(MAX_GRID), grid_y(MAX_GRID),
-     1     grid_dx, grid_dy, x0, y0, step, xStep, x, y, horDist, az, span, dr
+     1     grid_dx, grid_dy, x0, y0, step, xStep, x, y, horDist, az, span, dr,
+     2     r_horiz, cg, sg
       real*8 sum, rate1
 
       vrNSect = 18
       span = 180.
-      if ( vrBoth(iFlt) .eq. 0 ) then
+      if ( vrBoth(iFlt) .eq. 0 .or. vrGeo .eq. 1 ) then
         vrNSect = 36
         span = 360.
       endif
-      if ( .not. allocated(vrDens) ) allocate ( vrDens(MAX_DIST1,VR_MAXSECT) )
+      if ( .not. allocated(vrDens) ) allocate ( vrDens(MAX_DIST1,VR_MAXSECT),
+     1     vrGc(MAX_DIST1,VR_MAXSECT), vrGs(MAX_DIST1,VR_MAXSECT) )
       vrDens = 0.
+      vrGc = 1.
+      vrGs = 0.
 
       nx = grid_dx/step + 1
       ny = grid_dy/step + 1
@@ -267,6 +338,82 @@ c     otherwise 36 sectors over 0-360 deg.
 
       if ( sum .ne. 0.d0 ) vrDens = vrDens / sum
 
+c     North angle at the centre of each occupied bin
+      if ( vrGeo .eq. 1 ) then
+        do iBin=1,MAX_DIST1
+          call S37_BinDist ( iBin, VarXstepFlag, xStep, r_horiz )
+          do iSec=1,vrNSect
+            if ( vrDens(iBin,iSec) .eq. 0. ) cycle
+            az = (iSec-0.5)*VR_SECT*3.1415926/180.
+            call S37_NorthXY ( r_horiz*sin(az), r_horiz*cos(az), cg, sg )
+            vrGc(iBin,iSec) = cg
+            vrGs(iBin,iSec) = sg
+          enddo
+        enddo
+      endif
+
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_BinDist ( iLocX, VarXstepFlag, xStep, r_horiz )
+
+c     Horizontal distance at the centre of distance bin iLocX (as
+c     S28_nLocYcells)
+
+      implicit none
+      integer iLocX, VarXstepFlag
+      real xStep, r_horiz
+
+      if (VarXstepFlag .eq. 1) then
+        if (iLocX .lt. 11) then
+          r_horiz = iLocX-0.5
+        else if (iLocX .lt. 19) then
+          r_horiz = 10. + 2.*(iLocX-10.5)
+        else if (iLocX .lt. 30) then
+          r_horiz = 26. + 3.*(iLocX-18.5)
+        else if (iLocX .lt. 53) then
+          r_horiz = 59. + 4.*(iLocX-29.5)
+        else
+          r_horiz = 151. + 5.*(iLocX-52.5)
+        endif
+      else
+        r_horiz = xStep*(iLocX-0.5)
+      endif
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_DepthStep ( r_horiz, yStep, VarYstepFlag, thick, nLocY, ys )
+
+c     Number of hypocentre depth steps and step size at horizontal distance
+c     r_horiz (as S28_nLocYcells)
+
+      implicit none
+      include 'pfrisk.h'
+      integer VarYstepFlag, nLocY
+      real r_horiz, yStep, thick, ys
+
+      ys = yStep
+      if (VarYstepFlag .eq. 1) then
+        if (r_horiz .lt. 10.) then
+          ys = 1.0
+        else if (r_horiz .lt. 25.) then
+          ys = 2.0
+        else if (r_horiz .lt. 60.) then
+          ys = 3.0
+        else if (r_horiz .lt. 150.) then
+          ys = 4.0
+        else
+          ys = 5.0
+        endif
+      endif
+      nLocY = nint(thick / ys)
+      if (nLocY .eq. 0) nLocY = 1
+      ys = thick / nLocY
+      call S21_CheckDim ( nLocY, MAXFLT_AS, 'MAXFLT_AS  ' )
       return
       end
 
@@ -288,10 +435,27 @@ c     Returns Rrup, Rjb and the depth to the top of the rupture.
       implicit none
       real ex, ey, zc, hdr, sinS, cosS, sinD, cosD, rupLen, rupWidth, zTop,
      1     zBot, rrup, rjb, ztor
-      real hz, shift, sd, cx, cy, cz, vx, vy, vz, a, b, qx, qy, qz, L2, W2, wh2,
-     1     d0, c0x, c0y, c0z
+      real cx, cy, cz
 
-      L2 = rupLen/2.
+      call S37_RectPlace ( ex, ey, zc, hdr, sinS, cosS, sinD, cosD,
+     1     rupWidth, zTop, zBot, cx, cy, cz, ztor )
+      call S37_RectDistC ( cx, cy, cz, sinS, cosS, sinD, cosD, rupLen,
+     1     rupWidth, rrup, rjb )
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_RectPlace ( ex, ey, zc, hdr, sinS, cosS, sinD, cosD,
+     1           rupWidth, zTop, zBot, cx, cy, cz, ztor )
+
+c     Centre (cx, cy, cz) and depth to top of the rupture of S37_RectDist
+
+      implicit none
+      real ex, ey, zc, hdr, sinS, cosS, sinD, cosD, rupWidth, zTop, zBot,
+     1     cx, cy, cz, ztor
+      real hz, shift, sd, vx, vy, vz, W2, d0, c0x, c0y, c0z
+
       W2 = rupWidth/2.
 
 c     Down-dip unit vector (right of strike), z positive down
@@ -317,6 +481,27 @@ c     Move the rupture along dip so that it fits inside the zone
       cy = c0y + sd*vy
       cz = c0z + sd*vz
       ztor = cz - hz
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_RectDistC ( cx, cy, cz, sinS, cosS, sinD, cosD, rupLen,
+     1           rupWidth, rrup, rjb )
+
+c     Rrup and Rjb from the site (origin) to the rectangle of length rupLen
+c     and width rupWidth centred at (cx, cy, cz), strike (sinS, cosS), dip
+c     (sinD, cosD), dipping to the right of the strike direction
+
+      implicit none
+      real cx, cy, cz, sinS, cosS, sinD, cosD, rupLen, rupWidth, rrup, rjb
+      real vx, vy, vz, a, b, qx, qy, qz, L2, W2, wh2
+
+      L2 = rupLen/2.
+      W2 = rupWidth/2.
+      vx = cosS*cosD
+      vy = -sinS*cosD
+      vz = sinD
 
 c     Rrup: closest point on the rectangle (clamped local coordinates)
       a = -(cx*sinS + cy*cosS)
@@ -365,17 +550,12 @@ c     Ruptures with both Rrup and Rjb beyond distmax are left out.
       real distDensity(MAX_DIST1), xStep, yStep, thick, top, dip, rupLen,
      1     rupWidth, depthParam(MAX_FLT,3), distmax
 
-      integer iLocX, iLocY, nLocY, iSec, iS, nS, k, kz
+      integer iLocX, iLocY, nLocY, iSec, iS, nS
       real r_horiz, xs, ys, pLocY(MAXFLT_AS), sinS(2*VR_MAXSTR),
      1     cosS(2*VR_MAXSTR), wS(2*VR_MAXSTR), sinD, cosD, az, ex, ey, zc,
-     2     rrup, rjb, ztor, zBot, st, pi, hdr, dzt
-      real*8 w0, w1, w
-      real*8, allocatable, save :: accW(:,:), accLnR(:,:), accRjb(:,:),
-     1       accZtor(:,:), accHypo(:,:)
+     2     rrup, rjb, ztor, zBot, st, pi, hdr, dzt, cg, sg, sinR, cosR
+      real*8 w0, w1
 
-      if ( .not. allocated(accW) ) allocate ( accW(VR_NBIN,VR_NZT),
-     1     accLnR(VR_NBIN,VR_NZT), accRjb(VR_NBIN,VR_NZT),
-     2     accZtor(VR_NBIN,VR_NZT), accHypo(VR_NBIN,VR_NZT) )
       hdr = vrHdr(iFlt)
       dzt = vrDZt(iFlt)
 
@@ -401,19 +581,7 @@ c     Strikes, each also with the opposite dip direction if bothDir = 1
         endif
       enddo
 
-      if ( dzt .gt. 0. ) then
-        accW = 0.d0
-        accLnR = 0.d0
-        accRjb = 0.d0
-        accZtor = 0.d0
-        accHypo = 0.d0
-      else
-        accW(:,1) = 0.d0
-        accLnR(:,1) = 0.d0
-        accRjb(:,1) = 0.d0
-        accZtor(:,1) = 0.d0
-        accHypo(:,1) = 0.d0
-      endif
+      call S37_AccClear ( dzt )
 
       do iLocX=1,nLocXAS
         if ( distDensity(iLocX) .eq. 0. ) cycle
@@ -462,30 +630,96 @@ c       Horizontal distance and depth step of this bin (as S28_nLocYcells)
           az = (iSec-0.5)*VR_SECT*pi/180.
           ex = r_horiz*sin(az)
           ey = r_horiz*cos(az)
+c         angle from the site frame's y axis to north at this bin
+          cg = vrGc(iLocX,iSec)
+          sg = vrGs(iLocX,iSec)
           do iLocY=1,nLocY
             if ( pLocY(iLocY) .eq. 0. ) cycle
             zc = top + (iLocY-0.5)*ys
             w1 = w0*pLocY(iLocY)
             do iS=1,nS
-              call S37_RectDist ( ex, ey, zc, hdr, sinS(iS), cosS(iS), sinD,
+              sinR = sinS(iS)*cg + cosS(iS)*sg
+              cosR = cosS(iS)*cg - sinS(iS)*sg
+              call S37_RectDist ( ex, ey, zc, hdr, sinR, cosR, sinD,
      1             cosD, rupLen, rupWidth, top, zBot, rrup, rjb, ztor )
               if ( rrup .gt. distmax .and. rjb .gt. distmax ) cycle
-              k = floor( log(max(rrup,0.1))/VR_DLNR ) + VR_OFF
-              k = max( 1, min( VR_NBIN, k ) )
-              kz = 1
-              if ( dzt .gt. 0. ) kz = min( VR_NZT, floor( max(ztor,0.)/dzt ) + 1 )
-              w = w1*wS(iS)
-              accW(k,kz) = accW(k,kz) + w
-              accLnR(k,kz) = accLnR(k,kz) + w*log(max(rrup,0.1))
-              accRjb(k,kz) = accRjb(k,kz) + w*rjb
-              accZtor(k,kz) = accZtor(k,kz) + w*ztor
-              accHypo(k,kz) = accHypo(k,kz) + w*zc
+              call S37_AccAdd ( rrup, rjb, ztor, zc, w1*wS(iS), dzt )
             enddo
           enddo
         enddo
       enddo
 
-c     Occupied bins, nearest first (shallowest first within an Rrup bin)
+      call S37_AccOut ( dzt )
+
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_AccClear ( dzt )
+
+c     Clear the geometry-pass accumulators (only the first ZTOR bin is used
+c     when dzt = 0)
+
+      use vr_mod
+      implicit none
+      real dzt
+
+      if ( .not. allocated(accW) ) allocate ( accW(VR_NBIN,VR_NZT),
+     1     accLnR(VR_NBIN,VR_NZT), accRjb(VR_NBIN,VR_NZT),
+     2     accZtor(VR_NBIN,VR_NZT), accHypo(VR_NBIN,VR_NZT) )
+      if ( dzt .gt. 0. ) then
+        accW = 0.d0
+        accLnR = 0.d0
+        accRjb = 0.d0
+        accZtor = 0.d0
+        accHypo = 0.d0
+      else
+        accW(:,1) = 0.d0
+        accLnR(:,1) = 0.d0
+        accRjb(:,1) = 0.d0
+        accZtor(:,1) = 0.d0
+        accHypo(:,1) = 0.d0
+      endif
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_AccAdd ( rrup, rjb, ztor, zc, w, dzt )
+
+c     Add a rupture of rate fraction w to its (ln Rrup, ZTOR) bin
+
+      use vr_mod
+      implicit none
+      real rrup, rjb, ztor, zc, dzt
+      real*8 w
+      integer k, kz
+
+      k = floor( log(max(rrup,0.1))/VR_DLNR ) + VR_OFF
+      k = max( 1, min( VR_NBIN, k ) )
+      kz = 1
+      if ( dzt .gt. 0. ) kz = min( VR_NZT, floor( max(ztor,0.)/dzt ) + 1 )
+      accW(k,kz) = accW(k,kz) + w
+      accLnR(k,kz) = accLnR(k,kz) + w*log(max(rrup,0.1))
+      accRjb(k,kz) = accRjb(k,kz) + w*rjb
+      accZtor(k,kz) = accZtor(k,kz) + w*ztor
+      accHypo(k,kz) = accHypo(k,kz) + w*zc
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_AccOut ( dzt )
+
+c     Occupied bins, nearest first (shallowest first within an Rrup bin),
+c     with the rate-weighted means of each bin
+
+      use vr_mod
+      implicit none
+      real dzt
+      integer k, kz
+
       vrNBin = 0
       do k=1,VR_NBIN
         do kz=1,VR_NZT
@@ -500,7 +734,6 @@ c     Occupied bins, nearest first (shallowest first within an Rrup bin)
           if ( dzt .eq. 0. ) exit
         enddo
       enddo
-
       return
       end
 
@@ -536,5 +769,680 @@ c     rate-weighted means), in place of S14_CalcDist
       HWFlag = 0
       dipavgd = dip
 
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_SetSite ( siteX, siteY, iCoor )
+
+c     Current site, for turning geographic strikes into the site frame
+
+      use vr_mod
+      implicit none
+      integer iCoor
+      real siteX, siteY
+
+      vrSiteLon = siteX
+      vrSiteLat = siteY
+      vrGeo = 0
+      if ( iCoor .eq. 1 ) vrGeo = 1
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_Fwd ( lon, lat, x, y )
+
+c     Site-frame x (east), y (north) in km of a point, as
+c     S20_ConvertCoordinates2 (azimuthal equidistant about the site,
+c     spherical earth of radius 6371 km), in double precision
+
+      use vr_mod
+      implicit none
+      real*8 lon, lat, x, y
+      real*8 d2r, p1, p2, dl, a, c, dist, b
+
+      d2r = 3.14159265358979d0/180.d0
+      p1 = vrSiteLat*d2r
+      p2 = lat*d2r
+      dl = (lon - vrSiteLon)*d2r
+      a = sin((p2-p1)/2.d0)**2 + cos(p1)*cos(p2)*sin(dl/2.d0)**2
+      c = 2.d0*atan2( sqrt(a), sqrt(max(1.d0-a,0.d0)) )
+      dist = 6371.d0*c
+      if ( dist .eq. 0.d0 ) then
+        b = 0.d0
+      else
+        b = atan2( sin(dl)*cos(p2), cos(p1)*sin(p2) - sin(p1)*cos(p2)*cos(dl) )
+      endif
+      x = dist*sin(b)
+      y = dist*cos(b)
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_NorthLL ( lon, lat, cg, sg )
+
+c     Cosine and sine of the angle (clockwise) from the site frame's y axis
+c     to north at the point (lon, lat)
+
+      implicit none
+      real*8 lon, lat, x1, y1, x2, y2, g
+      real cg, sg
+
+      call S37_Fwd ( lon, lat, x1, y1 )
+      call S37_Fwd ( lon, lat + 1.d-3, x2, y2 )
+      g = atan2( x2-x1, y2-y1 )
+      cg = cos(g)
+      sg = sin(g)
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_NorthXY ( x, y, cg, sg )
+
+c     As S37_NorthLL for the point at site-frame (x, y) km
+
+      use vr_mod
+      implicit none
+      real x, y, cg, sg
+      real*8 d2r, d, b, p1, l1, p2, l2
+
+      d2r = 3.14159265358979d0/180.d0
+      d = sqrt( dble(x)**2 + dble(y)**2 ) / 6371.d0
+      b = atan2( dble(x), dble(y) )
+      p1 = vrSiteLat*d2r
+      l1 = vrSiteLon*d2r
+      p2 = asin( sin(p1)*cos(d) + cos(p1)*sin(d)*cos(b) )
+      l2 = l1 + atan2( sin(b)*sin(d)*cos(p1), cos(d) - sin(p1)*sin(p2) )
+      call S37_NorthLL ( l2/d2r, p2/d2r, cg, sg )
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_RdEdges ( iFlt, n, lon, lat, fName )
+
+c     Read the edge flags of a type-10 source from the fault file (unit 10),
+c     after its strike lines: one flag per polygon edge, in vertex order
+c     (edge i joins vertices i and i+1; the last edge closes the polygon,
+c     so a polygon whose last vertex repeats the first has n-1 edges),
+c     1 = strict, 0 = leaky; or a single flag for all edges.
+
+      use vr_mod
+      implicit none
+      integer iFlt, n, nE, i, ios, f(VR_MAXEDGE)
+      real lon(n), lat(n)
+      character*80 fName
+      character*512 line
+
+      nE = n
+      if ( lon(n) .eq. lon(1) .and. lat(n) .eq. lat(1) ) nE = n - 1
+      if ( nE .lt. 3 .or. nE .gt. VR_MAXEDGE ) then
+        write (*,'( 2x,''Flt file error: a type-10 polygon needs 3 to '',i4,'' edges'')')
+     1        VR_MAXEDGE
+        write (*,'( 2x,''From fault segment: '',a80)') fName
+        stop 99
+      endif
+      vrNEdge(iFlt) = nE
+
+      read (10,'(a)',err=3001) line
+      read (line,*,iostat=ios) (f(i),i=1,nE)
+      if ( ios .ne. 0 ) then
+        read (line,*,err=3001) f(1)
+        do i=2,nE
+          f(i) = f(1)
+        enddo
+      endif
+      do i=1,nE
+        if ( f(i) .ne. 0 .and. f(i) .ne. 1 ) goto 3001
+        vrStrict(iFlt,i) = f(i)
+      enddo
+      return
+
+ 3001 write (*,'( 2x,''Flt file error: edge flags (source type 10): one per edge'',
+     1        '' (1 = strict, 0 = leaky), or one for all edges'')')
+      write (*,'( 2x,''From fault segment: '',a80)') fName
+      stop 99
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_PolyLattice ( iFlt, n, lon, lat, step )
+
+c     Epicentre lattice of a type-10 source: points at spacing step (km)
+c     inside the polygon, on a square lattice in a local frame about the
+c     polygon's mean vertex (east-west scaled by cos(latitude) of that
+c     point), each with a rate fraction proportional to the area it
+c     represents. With x, y input the lattice is in those units.
+
+      use vr_mod
+      implicit none
+      integer iFlt, n
+      real lon(n), lat(n), step
+      integer nv, i, j, k, nx, ny, np, m
+      real*8 lon0, lat0, kx, ky, xmin, xmax, ymin, ymax, x, y, ox, oy,
+     1       xv(n), yv(n), sw, d2r
+      real*8, allocatable :: tl(:), tb(:)
+      real, allocatable :: tw(:)
+      logical inside
+
+      nv = n
+      if ( lon(n) .eq. lon(1) .and. lat(n) .eq. lat(1) ) nv = n - 1
+      d2r = 3.14159265358979d0/180.d0
+      lon0 = 0.d0
+      lat0 = 0.d0
+      do i=1,nv
+        lon0 = lon0 + lon(i)/nv
+        lat0 = lat0 + lat(i)/nv
+      enddo
+      if ( vrGeo .eq. 1 ) then
+        kx = 111.12d0*cos(lat0*d2r)
+        ky = 111.12d0
+      else
+        kx = 1.d0
+        ky = 1.d0
+      endif
+      do i=1,nv
+        xv(i) = (lon(i) - lon0)*kx
+        yv(i) = (lat(i) - lat0)*ky
+      enddo
+      xmin = minval(xv(1:nv))
+      xmax = maxval(xv(1:nv))
+      ymin = minval(yv(1:nv))
+      ymax = maxval(yv(1:nv))
+      nx = max( 1, ceiling( (xmax-xmin)/step ) )
+      ny = max( 1, ceiling( (ymax-ymin)/step ) )
+c     lattice centred on the bounding box
+      ox = xmin + ( (xmax-xmin) - nx*step )/2.d0
+      oy = ymin + ( (ymax-ymin) - ny*step )/2.d0
+      allocate ( tl(nx*ny), tb(nx*ny), tw(nx*ny) )
+      np = 0
+      do i=1,nx
+        x = ox + (i-0.5d0)*step
+        do j=1,ny
+          y = oy + (j-0.5d0)*step
+c         even-odd rule
+          inside = .false.
+          k = nv
+          do m=1,nv
+            if ( (yv(m) .gt. y) .neqv. (yv(k) .gt. y) ) then
+              if ( x .lt. xv(m) + (y-yv(m))*(xv(k)-xv(m))/(yv(k)-yv(m)) )
+     1          inside = .not. inside
+            endif
+            k = m
+          enddo
+          if ( .not. inside ) cycle
+          np = np + 1
+          tl(np) = lon0 + x/kx
+          tb(np) = lat0 + y/ky
+          tw(np) = 1.
+          if ( vrGeo .eq. 1 ) tw(np) = cos(tb(np)*d2r)/cos(lat0*d2r)
+        enddo
+      enddo
+      if ( np .eq. 0 ) then
+c       zone smaller than the lattice spacing: one point at its mean vertex
+        np = 1
+        tl(1) = lon0
+        tb(1) = lat0
+        tw(1) = 1.
+      endif
+
+      if ( allocated(vrLatt(iFlt)%lon) ) deallocate ( vrLatt(iFlt)%lon,
+     1     vrLatt(iFlt)%lat, vrLatt(iFlt)%w )
+      allocate ( vrLatt(iFlt)%lon(np), vrLatt(iFlt)%lat(np),
+     1           vrLatt(iFlt)%w(np) )
+      sw = 0.d0
+      do i=1,np
+        sw = sw + tw(i)
+      enddo
+      do i=1,np
+        vrLatt(iFlt)%lon(i) = tl(i)
+        vrLatt(iFlt)%lat(i) = tb(i)
+        vrLatt(iFlt)%w(i) = tw(i)/sw
+      enddo
+      vrLatt(iFlt)%n = np
+      deallocate ( tl, tb, tw )
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_PolySetup ( iFlt, n, lon, lat, xv, yv, step )
+
+c     Put the current type-10 source in the site frame: its epicentre
+c     lattice (built on first use) with the horizontal distance and north
+c     angle of each point, and its strict edges from the site-frame
+c     vertices (xv, yv) of S20_ConvertCoordinates2
+
+      use vr_mod
+      implicit none
+      integer iFlt, n
+      real lon(n), lat(n), xv(n), yv(n), step
+      integer i, i2, np
+      real*8 x, y
+
+      if ( vrLatt(iFlt)%n .eq. 0 ) call S37_PolyLattice ( iFlt, n, lon, lat, step )
+      np = vrLatt(iFlt)%n
+      if ( allocated(vpX) ) then
+        if ( size(vpX) .lt. np ) deallocate ( vpX, vpY, vpR, vpW, vpCg, vpSg )
+      endif
+      if ( .not. allocated(vpX) ) allocate ( vpX(np), vpY(np), vpR(np),
+     1     vpW(np), vpCg(np), vpSg(np) )
+      vrNP = np
+      do i=1,np
+        if ( vrGeo .eq. 1 ) then
+          call S37_Fwd ( vrLatt(iFlt)%lon(i), vrLatt(iFlt)%lat(i), x, y )
+          call S37_NorthLL ( vrLatt(iFlt)%lon(i), vrLatt(iFlt)%lat(i),
+     1         vpCg(i), vpSg(i) )
+        else
+          x = vrLatt(iFlt)%lon(i) - vrSiteLon
+          y = vrLatt(iFlt)%lat(i) - vrSiteLat
+          vpCg(i) = 1.
+          vpSg(i) = 0.
+        endif
+        vpX(i) = x
+        vpY(i) = y
+        vpR(i) = sqrt( x*x + y*y )
+        vpW(i) = vrLatt(iFlt)%w(i)
+      enddo
+
+      vrNV = vrNEdge(iFlt)
+      do i=1,vrNV
+        vpvX(i) = xv(i)
+        vpvY(i) = yv(i)
+      enddo
+      vpvX(vrNV+1) = xv(1)
+      vpvY(vrNV+1) = yv(1)
+
+      vrNSE = 0
+      do i=1,vrNEdge(iFlt)
+        if ( vrStrict(iFlt,i) .ne. 1 ) cycle
+        i2 = i + 1
+        if ( i2 .gt. n ) i2 = 1
+        vrNSE = vrNSE + 1
+        vsX1(vrNSE) = xv(i)
+        vsY1(vrNSE) = yv(i)
+        vsX2(vrNSE) = xv(i2)
+        vsY2(vrNSE) = yv(i2)
+      enddo
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      logical function S37_Inside ( x, y )
+
+c     True if (x, y) is inside the current type-10 polygon in the site frame
+c     (even-odd rule)
+
+      use vr_mod
+      implicit none
+      real x, y
+      integer i
+
+      S37_Inside = .false.
+      do i=1,vrNV
+        if ( (vpvY(i) .gt. y) .neqv. (vpvY(i+1) .gt. y) ) then
+          if ( x .lt. vpvX(i) + (y-vpvY(i))*(vpvX(i+1)-vpvX(i))/(vpvY(i+1)-vpvY(i)) )
+     1      S37_Inside = .not. S37_Inside
+        endif
+      enddo
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      logical function S37_Crosses ( ax, ay, bx, by )
+
+c     True if the segment A-B crosses a strict edge of the current type-10
+c     source (touching an edge at an end of A-B, or running along it, is
+c     not crossing)
+
+      use vr_mod
+      implicit none
+      real ax, ay, bx, by
+      integer i
+      real*8 rx, ry, qx, qy, den, t, u, wx, wy
+
+      S37_Crosses = .false.
+      rx = bx - ax
+      ry = by - ay
+      do i=1,vrNSE
+        qx = vsX2(i) - vsX1(i)
+        qy = vsY2(i) - vsY1(i)
+        den = rx*qy - ry*qx
+        if ( abs(den) .lt. 1.d-12*sqrt((rx*rx+ry*ry)*(qx*qx+qy*qy)) ) cycle
+        wx = vsX1(i) - ax
+        wy = vsY1(i) - ay
+        t = (wx*qy - wy*qx)/den
+        u = (wx*ry - wy*rx)/den
+        if ( t .gt. 1.d-6 .and. t .lt. 1.d0-1.d-6 .and.
+     1       u .ge. -1.d-9 .and. u .le. 1.d0+1.d-9 ) then
+          S37_Crosses = .true.
+          return
+        endif
+      enddo
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      logical function S37_Fits ( cx, cy, sinS, cosS, L2, wh )
+
+c     True if the surface projection of the rupture centred at (cx, cy),
+c     half-length L2 along strike and half-width wh across it, crosses no
+c     strict edge (a vertical rupture is its trace) and its centre is inside
+c     the polygon
+
+      implicit none
+      real cx, cy, sinS, cosS, L2, wh
+      real ux, uy, hx, hy, p1x, p1y, p2x, p2y, p3x, p3y, p4x, p4y
+      logical S37_Crosses, S37_Inside
+
+      S37_Fits = .false.
+      if ( .not. S37_Inside ( cx, cy ) ) return
+      ux = L2*sinS
+      uy = L2*cosS
+      if ( wh .lt. 1.e-3 ) then
+        S37_Fits = .not. S37_Crosses ( cx-ux, cy-uy, cx+ux, cy+uy )
+        return
+      endif
+      hx = wh*cosS
+      hy = -wh*sinS
+      p1x = cx - ux - hx
+      p1y = cy - uy - hy
+      p2x = cx + ux - hx
+      p2y = cy + uy - hy
+      p3x = cx + ux + hx
+      p3y = cy + uy + hy
+      p4x = cx - ux + hx
+      p4y = cy - uy + hy
+      S37_Fits = .not. ( S37_Crosses ( p1x, p1y, p2x, p2y ) .or.
+     1                   S37_Crosses ( p2x, p2y, p3x, p3y ) .or.
+     2                   S37_Crosses ( p3x, p3y, p4x, p4y ) .or.
+     3                   S37_Crosses ( p4x, p4y, p1x, p1y ) )
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_Chord ( cx, cy, sinS, cosS, wh, tm, tp )
+
+c     Distances along strike from the rupture centre (cx, cy) to the nearest
+c     strict edge behind (tm) and ahead (tp), the smallest over the rupture's
+c     centre line and (if wh > 0) its two long sides; 1e9 if none (the
+c     caller then bounds that side by the rupture length)
+
+      use vr_mod
+      implicit none
+      real cx, cy, sinS, cosS, wh, tm, tp
+      integer i, j, nl
+      real*8 ox, oy, qx, qy, den, t, u, wx, wy, off
+
+      tm = 1.e9
+      tp = 1.e9
+      nl = 1
+      if ( wh .ge. 1.e-3 ) nl = 3
+      do j=1,nl
+        off = 0.d0
+        if ( j .eq. 2 ) off = -wh
+        if ( j .eq. 3 ) off = wh
+        ox = cx + off*cosS
+        oy = cy - off*sinS
+        do i=1,vrNSE
+          qx = vsX2(i) - vsX1(i)
+          qy = vsY2(i) - vsY1(i)
+          den = sinS*qy - cosS*qx
+          if ( abs(den) .lt. 1.d-12*sqrt(qx*qx+qy*qy) ) cycle
+          wx = vsX1(i) - ox
+          wy = vsY1(i) - oy
+          t = (wx*qy - wy*qx)/den
+          u = (wx*cosS - wy*sinS)/den
+          if ( u .lt. -1.d-9 .or. u .gt. 1.d0+1.d-9 ) cycle
+          if ( t .ge. 0.d0 ) then
+            tp = min( tp, real(t) )
+          else
+            tm = min( tm, real(-t) )
+          endif
+        enddo
+      enddo
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_ChordB ( cx, cy, sinS, cosS, wh, rupLen, tm, tp )
+
+c     S37_Chord with an open side (no strict edge that way, e.g. beyond a
+c     leaky edge) bounded so that a rupture of length rupLen has its other
+c     end at the strict edge; with both sides open, a centred rupture
+
+      implicit none
+      real cx, cy, sinS, cosS, wh, rupLen, tm, tp
+
+      call S37_Chord ( cx, cy, sinS, cosS, wh, tm, tp )
+      if ( tm .ge. 1.e8 .and. tp .ge. 1.e8 ) then
+        tm = rupLen/2.
+        tp = rupLen/2.
+      elseif ( tp .ge. 1.e8 ) then
+        tp = max( rupLen - tm, 0. )
+      elseif ( tm .ge. 1.e8 ) then
+        tm = max( rupLen - tp, 0. )
+      endif
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_PolyRupDensity ( iFlt, yStep, thick, top, dip, rupLen,
+     1           rupWidth, VarYstepFlag, iDepthModel, depthParam, distmax,
+     2           step )
+
+c     Geometry pass for a type-10 source (as S37_VirtRupDensity), over every
+c     epicentre of the lattice. The hypocentre depth steps and depth
+c     probabilities are those of type 9 at the epicentre's distance.
+c     Strict edges, for each strike separately:
+c     - the ruptures whose surface projection crosses no strict edge are
+c       kept, with their rates scaled by (all / kept), so the rate is
+c       unchanged and spread uniformly over the positions that fit;
+c     - if none fits, the ruptures on the longest chords along strike
+c       (within one lattice step of the longest) are used, each cut to its
+c       chord and centred on it (a chord open at one end, beyond a leaky
+c       edge, is the rupture length from the strict edge);
+c     - epicentres outside the polygon in the site frame (the lattice is
+c       inside it in longitude and latitude, so these are within metres of
+c       an edge) are not used.
+c     Ruptures with both Rrup and Rjb beyond distmax are left out after the
+c     rates are scaled.
+
+      use vr_mod
+      implicit none
+      include 'pfrisk.h'
+
+      integer iFlt, VarYstepFlag, iDepthModel
+      real yStep, thick, top, dip, rupLen, rupWidth, depthParam(MAX_FLT,3),
+     1     distmax, step
+
+      integer iS, nS, ip, iy, ic, nC, nLy(5), mode
+      real pLy(MAXFLT_AS,5), ysC(5), rC(5), thS(2*VR_MAXSTR),
+     1     wS(2*VR_MAXSTR), sinD, cosD, zBot, pi, hdr, dzt, st, s0, c0,
+     2     sinR, cosR, zc, cx, cy, cz, ztor, L2, wh, tm, tp, chMax, Lr,
+     3     cxx, cyy, rrup, rjb, ys
+      real*8 wTot, wFit, scale, w
+      logical S37_Fits, S37_Inside, ok
+      data rC / 5., 15., 40., 100., 200. /
+
+      hdr = vrHdr(iFlt)
+      dzt = vrDZt(iFlt)
+      pi = 3.1415926
+      sinD = sin(abs(dip)*pi/180.)
+      cosD = cos(abs(dip)*pi/180.)
+      zBot = top + thick
+      L2 = rupLen/2.
+      wh = 0.5*rupWidth*cosD
+
+c     Strikes (geographic), each also with the opposite dip direction if
+c     bothDir = 1
+      nS = 0
+      do iS=1,vrNStr(iFlt)
+        st = vrStr(iFlt,iS)*pi/180.
+        nS = nS + 1
+        thS(nS) = st
+        wS(nS) = vrStrWt(iFlt,iS)
+        if ( vrBoth(iFlt) .eq. 1 ) then
+          wS(nS) = 0.5*wS(nS)
+          nS = nS + 1
+          thS(nS) = st + pi
+          wS(nS) = wS(nS-1)
+        endif
+      enddo
+
+c     Depth steps and probabilities by distance class (one class without
+c     variable depth steps)
+      nC = 1
+      if ( VarYstepFlag .eq. 1 ) nC = 5
+      do ic=1,nC
+        call S37_DepthStep ( rC(ic), yStep, VarYstepFlag, thick, nLy(ic), ysC(ic) )
+        call S13_CalcDepthProb ( iDepthModel, depthParam, iFlt, pLy(1,ic),
+     1       3, nLy(ic), ysC(ic), top, thick, rupWidth, dip )
+      enddo
+
+      call S37_AccClear ( dzt )
+
+      do iS=1,nS
+        s0 = sin(thS(iS))
+        c0 = cos(thS(iS))
+
+c       Rate scaling for strict edges
+        mode = 0
+        scale = 1.d0
+        chMax = 0.
+        if ( vrNSE .gt. 0 ) then
+          wTot = 0.d0
+          wFit = 0.d0
+          do ip=1,vrNP
+            sinR = s0*vpCg(ip) + c0*vpSg(ip)
+            cosR = c0*vpCg(ip) - s0*vpSg(ip)
+            call S37_DistClass ( vpR(ip), nC, ic )
+            ys = ysC(ic)
+            do iy=1,nLy(ic)
+              if ( pLy(iy,ic) .eq. 0. ) cycle
+              w = vpW(ip)*dble(pLy(iy,ic))
+              wTot = wTot + w
+              zc = top + (iy-0.5)*ys
+              call S37_RectPlace ( vpX(ip), vpY(ip), zc, hdr, sinR, cosR,
+     1             sinD, cosD, rupWidth, top, zBot, cx, cy, cz, ztor )
+              if ( S37_Fits ( cx, cy, sinR, cosR, L2, wh ) ) wFit = wFit + w
+            enddo
+          enddo
+          if ( wTot .eq. 0.d0 ) cycle
+          if ( wFit .gt. 0.d0 ) then
+            mode = 1
+            scale = wTot/wFit
+          else
+c           nothing fits: the longest chords
+            mode = 2
+            do ip=1,vrNP
+              sinR = s0*vpCg(ip) + c0*vpSg(ip)
+              cosR = c0*vpCg(ip) - s0*vpSg(ip)
+              call S37_DistClass ( vpR(ip), nC, ic )
+              ys = ysC(ic)
+              do iy=1,nLy(ic)
+                if ( pLy(iy,ic) .eq. 0. ) cycle
+                zc = top + (iy-0.5)*ys
+                call S37_RectPlace ( vpX(ip), vpY(ip), zc, hdr, sinR, cosR,
+     1               sinD, cosD, rupWidth, top, zBot, cx, cy, cz, ztor )
+                if ( .not. S37_Inside ( cx, cy ) ) cycle
+                call S37_ChordB ( cx, cy, sinR, cosR, wh, rupLen, tm, tp )
+                chMax = max( chMax, tm+tp )
+              enddo
+            enddo
+            wFit = 0.d0
+            do ip=1,vrNP
+              sinR = s0*vpCg(ip) + c0*vpSg(ip)
+              cosR = c0*vpCg(ip) - s0*vpSg(ip)
+              call S37_DistClass ( vpR(ip), nC, ic )
+              ys = ysC(ic)
+              do iy=1,nLy(ic)
+                if ( pLy(iy,ic) .eq. 0. ) cycle
+                zc = top + (iy-0.5)*ys
+                call S37_RectPlace ( vpX(ip), vpY(ip), zc, hdr, sinR, cosR,
+     1               sinD, cosD, rupWidth, top, zBot, cx, cy, cz, ztor )
+                if ( .not. S37_Inside ( cx, cy ) ) cycle
+                call S37_ChordB ( cx, cy, sinR, cosR, wh, rupLen, tm, tp )
+                if ( tm+tp .ge. chMax - step )
+     1            wFit = wFit + vpW(ip)*dble(pLy(iy,ic))
+              enddo
+            enddo
+            scale = wTot/wFit
+          endif
+        endif
+
+c       Distances
+        do ip=1,vrNP
+          if ( mode .ne. 2 .and. vpR(ip) - L2 - rupWidth .gt. distmax ) cycle
+          sinR = s0*vpCg(ip) + c0*vpSg(ip)
+          cosR = c0*vpCg(ip) - s0*vpSg(ip)
+          call S37_DistClass ( vpR(ip), nC, ic )
+          ys = ysC(ic)
+          do iy=1,nLy(ic)
+            if ( pLy(iy,ic) .eq. 0. ) cycle
+            zc = top + (iy-0.5)*ys
+            call S37_RectPlace ( vpX(ip), vpY(ip), zc, hdr, sinR, cosR,
+     1           sinD, cosD, rupWidth, top, zBot, cx, cy, cz, ztor )
+            Lr = rupLen
+            cxx = cx
+            cyy = cy
+            if ( mode .eq. 1 ) then
+              ok = S37_Fits ( cx, cy, sinR, cosR, L2, wh )
+              if ( .not. ok ) cycle
+            elseif ( mode .eq. 2 ) then
+              if ( .not. S37_Inside ( cx, cy ) ) cycle
+              call S37_ChordB ( cx, cy, sinR, cosR, wh, rupLen, tm, tp )
+              if ( tm+tp .lt. chMax - step ) cycle
+              Lr = min( rupLen, tm+tp )
+              cxx = cx + 0.5*(tp-tm)*sinR
+              cyy = cy + 0.5*(tp-tm)*cosR
+            endif
+            call S37_RectDistC ( cxx, cyy, cz, sinR, cosR, sinD, cosD, Lr,
+     1           rupWidth, rrup, rjb )
+            if ( rrup .gt. distmax .and. rjb .gt. distmax ) cycle
+            w = vpW(ip)*dble(pLy(iy,ic))*wS(iS)*scale
+            call S37_AccAdd ( rrup, rjb, ztor, zc, w, dzt )
+          enddo
+        enddo
+      enddo
+
+      call S37_AccOut ( dzt )
+
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S37_DistClass ( r, nC, ic )
+
+c     Depth-step class of horizontal distance r (S37_DepthStep thresholds)
+
+      implicit none
+      integer nC, ic
+      real r
+
+      ic = 1
+      if ( nC .eq. 1 ) return
+      if ( r .lt. 10. ) then
+        ic = 1
+      else if ( r .lt. 25. ) then
+        ic = 2
+      else if ( r .lt. 60. ) then
+        ic = 3
+      else if ( r .lt. 150. ) then
+        ic = 4
+      else
+        ic = 5
+      endif
       return
       end

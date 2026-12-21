@@ -334,10 +334,17 @@ c       consecutive segments. iFltFirst is the first member.
 c       Source type 9 is gridded seismicity with virtual finite ruptures. Its
 c       input is that of source type 3 plus a strike distribution after the
 c       grid file name, so it is stored as source type 3 with vrFlag = 1.
+c       Source type 10 is an areal source zone (polygon) with virtual finite
+c       ruptures. Its input is that of source type 2 plus the strike
+c       distribution and edge flags after the polygon vertices, so it is
+c       stored as source type 2 with vrFlag = 2.
         vrFlag(iFlt) = 0
         if (sourceType(iFlt) .eq. 9) then
           sourceType(iFlt) = 3
           vrFlag(iFlt) = 1
+        elseif (sourceType(iFlt) .eq. 10) then
+          sourceType(iFlt) = 2
+          vrFlag(iFlt) = 2
         endif
 
 c       Now read in the synchronous rupture case parameters if needed.
@@ -377,6 +384,11 @@ c       Check for standard fault source or areal source
             endif
           enddo
           nDownDip(iFlt) = 1
+          if ( vrFlag(iFlt) .eq. 2 ) then
+            call S37_RdStrikes ( iFlt, fName(iFlt) )
+            call S37_RdEdges ( iFlt, nfp(iFlt), fLong(iFlt,1,1:nfp(iFlt)),
+     1           fLat(iFlt,1,1:nfp(iFlt)), fName(iFlt) )
+          endif
         endif
 
 c        Check for grid source (w/o depth)

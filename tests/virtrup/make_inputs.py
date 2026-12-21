@@ -30,6 +30,25 @@ VD_ZtorAdj
     plain medians. Needs the NGA-East median tables (H.7.1_Median_Models) in
     the Input folder, as RTest11 does.
 
+VE_PolySingle
+    Source type 10 (polygon with virtual ruptures) with a polygon smaller than
+    the lattice step, so it has one epicentre (the mean of its vertices), one
+    magnitude, one rupture size, one hypocentre depth and one strike: each
+    source has exactly one rupture, whose Rrup scripts/test_virtrup.py
+    computes independently. VE1 is near the site; VE2 is 3 deg of longitude
+    east of it, with a long rupture placed so that its Rrup depends on the
+    strike being geographic (north at the rupture, not at the site).
+
+VE_PolyEdges
+    Type 10 on a rectangle 20 km east of the site, E-W ruptures of 30 km:
+    with leaky edges (VE3) the nearest ruptures stick out of the zone towards
+    the site; with strict edges (VE4) and with only the west edge strict (VE5)
+    they stop at the west edge; with the zone narrower than the rupture (VE6,
+    all edges strict) no rupture fits and they are cut to the zone. VE7 is the
+    same zone as type 2 (point sources, psCorFlag = 0). The ground-motion
+    levels start at 1e-5 g, which every rupture exceeds, so the hazard there
+    is the source's rate: the strict edges must not change it.
+
 Usage (from the repository root): python tests/virtrup/make_inputs.py tests/virtrup
 """
 import os
@@ -46,8 +65,7 @@ RUN = """{source}
 {title}
 1  1                        nProb, nAttenType
 0.0  8  0  0                 period, max epsilon, dir flag, pcflag
-8
-0.01  0.03  0.05  0.1  0.2  0.3  0.5  1
+{levels}
 {gmms}
 0                           psCorFlag
 3                           Number of deag mag values
@@ -70,6 +88,9 @@ GMM_ZTOR = """2                           Number of GM Models for Atten Type 1
 -7001  0.0  0.0  0.5  0.0  0  -1  0.6     jcalc, const1, const2, wt, SigVaradd, mixflag, j_sigma, fix_sigma (NGA-East model 1, fixed sigma)
 -7501  0.0  0.0  0.5  0.0  0  -1  0.6     (NGA-East model 1 with the ZTOR adjustment, fixed sigma)"""
 
+LEVELS = """8
+0.01  0.03  0.05  0.1  0.2  0.3  0.5  1"""
+
 SYSTEM = """{name}
 1.0                         Prob Activity
 1                           Number of seg models
@@ -80,16 +101,24 @@ SYSTEM = """{name}
 
 
 def source_block(name, stype, grid, dip, strikes, both, thick, mmin, mmax, hx, hz,
-                 area, width, depth_model="0  0.0  0.0  0.0", extra=""):
-    """One gridded source (type 3 or 9) with an exponential magnitude pdf.
-    extra: optional type-9 values after bothDir (HDR, dZtor)."""
+                 area, width, depth_model="0  0.0  0.0  0.0", extra="", poly=None, edges=None,
+                 step=1.0):
+    """One gridded source (type 3 or 9), or with poly (a list of lon, lat
+    vertices) a polygon source (type 2 or 10), with an exponential magnitude
+    pdf. extra: optional type-9/10 values after bothDir (HDR, dZtor); edges:
+    the type-10 edge-flag line; step: the sample step (type 10: the lattice
+    spacing)."""
     both = f"{both}  {extra}" if extra else f"{both}"
     lines = [SYSTEM.format(name=name).rstrip("\n"), name,
-             f"{stype}  1  1  1.0  0  0          source type, max dist type, atten type, sample step, dirflag, synflag",
+             f"{stype}  1  1  {step:.1f}  0  0          source type, max dist type, atten type, sample step, dirflag, synflag",
              "1.0                         aleatory seg wt",
-             f"{dip:g}  0.0                  dip, depth to top",
-             grid]
-    if stype == 9:
+             f"{dip:g}  0.0                  dip, depth to top"]
+    if poly is None:
+        lines.append(grid)
+    else:
+        lines.append(f"{len(poly)}                           number of vertices")
+        lines += [f"{lon:.4f}  {lat:.4f}" for lon, lat in poly]
+    if stype in (9, 10):
         if isinstance(strikes, int):
             lines.append(f"{strikes}  {both}                      nStrike (negative: evenly spaced), both dip directions")
         else:
@@ -97,6 +126,8 @@ def source_block(name, stype, grid, dip, strikes, both, thick, mmin, mmax, hx, h
             lines += [f"{len(ax)}  {both}                      nStrike, both dip directions",
                       "  ".join(f"{a:g}" for a in ax) + "                strikes",
                       "  ".join(f"{w:g}" for w in wt) + "                strike weights"]
+    if stype == 10:
+        lines.append(f"{edges}                     edge flags (1 strict, 0 leaky)")
     lines += ["1                           Number of dip variations",
               "0.0                           dip variations",
               "1.0                           wt for dip variations",
@@ -138,7 +169,7 @@ def grid_file(path, lon0, lat0, nx, ny, d, rate):
         f.write(f"{len(rows)}  {d:g}  {d:g}\n" + "\n".join(rows) + "\n")
 
 
-def write_case(case, title, blocks, grids, gmms=GMM_AB06):
+def write_case(case, title, blocks, grids, gmms=GMM_AB06, levels=LEVELS):
     d = os.path.join(ROOT, case, "Input")
     os.makedirs(d, exist_ok=True)
     for fn, args in grids.items():
@@ -149,7 +180,8 @@ def write_case(case, title, blocks, grids, gmms=GMM_AB06):
         f.write(f"{len(blocks)}                          Number of fault systems\n")
         f.write("".join(blocks))
     with open(os.path.join(d, f"Run_{case}.txt"), "w") as f:
-        f.write(RUN.format(source=src, title=title, lon=SITE[0], lat=SITE[1], case=case, gmms=gmms))
+        f.write(RUN.format(source=src, title=title, lon=SITE[0], lat=SITE[1], case=case, gmms=gmms,
+                           levels=levels))
 
 
 # VA: 1 x 1 deg block (10 x 10 cells of 0.1 deg) around the site, M 5.0-6.5,
@@ -212,3 +244,76 @@ VD = [source_block("VD1", 9, "grid_point.dat", 60, ([200], [1.0]), 0, 20, 6.0, 6
 write_case("VD_ZtorAdj", "NGA-East with and without the ZTOR adjustment", VD,
            {"grid_point.dat": (SITE[0] + 0.12, SITE[1] + 0.04, 1, 1, 0.0001, 1.0),
             "grid_block.dat": (SITE[0] - 0.5, SITE[1] - 0.5, 10, 10, 0.1, 1.0)}, gmms=GMM_ZTOR)
+
+# VE_PolySingle: polygons of 0.002 deg (smaller than the 1 km lattice step, so
+# one epicentre, at the mean vertex), one magnitude (6.05; VE2 7.95), one depth.
+#   VE1  near the site (as VB1): vertical, strike 30, T 20, L/W 2
+#   VE2  3 deg east of the site, vertical, strike 160, T 10, area 10^(-4.4+M)
+#        (L about 350 km): the nearest point of the trace is about 150 km
+#        along strike from the epicentre, so a 1.7 deg turn of the strike (the
+#        angle between north there and at the site) moves it about 3 km
+def square(lon, lat, d=0.002):
+    return [(lon, lat), (lon + d, lat), (lon + d, lat + d), (lon, lat + d), (lon, lat)]
+
+
+VE_P1 = square(SITE[0] + 0.12, SITE[1] + 0.04)
+VE_P2 = square(SITE[0] + 3.0, SITE[1] + 0.5)
+VE = [source_block("VE1", 10, None, 90, ([30], [1.0]), 0, 20, 6.0, 6.1, 1, 20,
+                   (-4.0, 1.0), (-888, 2.0, 0.0), poly=VE_P1, edges="0"),
+      source_block("VE2", 10, None, 90, ([160], [1.0]), 0, 10, 7.9, 8.0, 1, 10,
+                   (-4.4, 1.0), (-888, 50.0, 0.0), poly=VE_P2, edges="0")]
+write_case("VE_PolySingle", "Type 10 single ruptures (independent Rrup check)", VE, {},
+           levels="""8
+0.0001  0.001  0.01  0.03  0.05  0.1  0.2  0.5""")
+
+# VE_PolyEdges: rectangle from 20 km east of the site, 0.5 x 0.3 deg (about
+# 46 x 33 km), the site at its middle latitude; M 6.9-7.0 (one magnitude,
+# 6.95), area 10^(-4.0+M) = 891 km^2 with W capped at T = 30 km: L = 29.7 km;
+# strike 90 (E-W), vertical, 2 km lattice. Edges in vertex order: S, E, N, W.
+#   VE3  leaky
+#   VE4  strict
+#   VE5  only the west edge strict
+#   VE6  strict, a zone 0.2 deg (18 km) wide, narrower than L: cut ruptures
+#   VE7  as VE3, source type 2 (point sources)
+#   VE8  strict, a zone 18 km wide and 60 km long rotated to strike 40, about
+#        2 deg north-east of the site, with strike-40 ruptures: no rupture
+#        fits along strike, and some lattice points (inside in longitude and
+#        latitude) are just outside the zone in the site frame
+#   VE9  only the west edge strict, a zone 0.1 deg (9 km) wide: no rupture
+#        fits, so each is put with its west end on the west edge
+DX = 20.0 / (111.12 * __import__("math").cos(__import__("math").radians(SITE[1])))
+LON0 = SITE[0] + DX
+
+
+def rect(w, h=0.3):
+    return [(LON0, SITE[1] - h / 2), (LON0 + w, SITE[1] - h / 2), (LON0 + w, SITE[1] + h / 2),
+            (LON0, SITE[1] + h / 2), (LON0, SITE[1] - h / 2)]
+
+
+def rotated(lon, lat, length, width, strike):
+    """Rectangle (km) centred at (lon, lat), long axis along strike."""
+    m = __import__("math")
+    kx, ky = 111.12 * m.cos(m.radians(lat)), 111.12
+    s, c = m.sin(m.radians(strike)), m.cos(m.radians(strike))
+    pts = []
+    for a, b in [(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)]:
+        x = a * length / 2 * s + b * width / 2 * c
+        y = a * length / 2 * c - b * width / 2 * s
+        pts.append((lon + x / kx, lat + y / ky))
+    return pts
+
+
+VE_ROT = rotated(SITE[0] + 2.0, SITE[1] + 1.5, 60.0, 18.0, 40.0)
+VEK = dict(dip=90, strikes=([90], [1.0]), both=1, thick=30, mmin=6.9, mmax=7.0, hx=1, hz=30,
+           area=(-4.0, 1.0), width=(-888, 0.5, 0.0), step=2.0)
+VEE = [source_block("VE3", 10, None, poly=rect(0.5), edges="0", **VEK),
+       source_block("VE4", 10, None, poly=rect(0.5), edges="1", **VEK),
+       source_block("VE5", 10, None, poly=rect(0.5), edges="0  0  0  1", **VEK),
+       source_block("VE6", 10, None, poly=rect(0.2), edges="1", **VEK),
+       source_block("VE7", 2, None, poly=rect(0.5), **VEK),
+       source_block("VE8", 10, None, poly=VE_ROT, edges="1",
+                    **dict(VEK, strikes=([40], [1.0]), area=(-3.6, 1.0))),
+       source_block("VE9", 10, None, poly=rect(0.1), edges="0  0  0  1", **VEK)]
+write_case("VE_PolyEdges", "Type 10 strict and leaky edges", VEE, {},
+           levels="""6
+0.00001  0.001  0.01  0.05  0.1  0.3""")
