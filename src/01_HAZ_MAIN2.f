@@ -317,12 +317,13 @@ c          depend on the fault width; kept from the first width
          elseif ( sourceType(iFlt) .eq. 3 ) then
            call S14_CalcDistDensity1 ( iFlt, grid_a, grid_x, grid_y, grid_dx,
      1             grid_dy, grid_n, distDensity, xStep(iFlt), nLocXAS,
-     2             x0, y0, sampleStep(iFlt), VarXstepFlag(iFlt))
+     2             x0, y0, sampleStep(iFlt), VarXstepFlag(iFlt), grid_long,
+     3             grid_lat, grid_dlong, grid_dlat )
 c          Source type 9: the same density by distance and azimuth sector
            if ( vrFlag(iFlt) .eq. 1 )
      1       call S37_CalcDistDensityAz ( iFlt, grid_a, grid_x, grid_y, grid_dx,
      2             grid_dy, grid_n, x0, y0, sampleStep(iFlt), VarXstepFlag(iFlt),
-     3             xStep(iFlt) )
+     3             xStep(iFlt), grid_long, grid_lat, grid_dlong, grid_dlat )
          elseif ( sourceType(iFlt) .eq. 4 ) then
            call S14_CalcDistDensity2 ( iFlt, grid_a, grid_n, distDensity2 )
          endif

@@ -49,6 +49,14 @@ VE_PolyEdges
     levels start at 1e-5 g, which every rupture exceeds, so the hazard there
     is the source's rate: the strict edges must not change it.
 
+VF_GridClip
+    Grid cells cut by the source's zone boundary (the CLIP block of the grid
+    file), types 3 and 9: a 0.1 deg grid clipped to a rectangle that halves its
+    outer cells (VF1, VF3) against the same rates on 0.05 deg cells inside the
+    rectangle (VF2, VF4); a boundary around the whole grid (VF5) against none
+    (VF6); and a triangle (VF7), whose nearest point to the site gives the
+    minimum distance.
+
 Usage (from the repository root): python tests/virtrup/make_inputs.py tests/virtrup
 """
 import os
@@ -110,7 +118,7 @@ def source_block(name, stype, grid, dip, strikes, both, thick, mmin, mmax, hx, h
     spacing)."""
     both = f"{both}  {extra}" if extra else f"{both}"
     lines = [SYSTEM.format(name=name).rstrip("\n"), name,
-             f"{stype}  1  1  {step:.1f}  0  0          source type, max dist type, atten type, sample step, dirflag, synflag",
+             f"{stype}  1  1  {format(step, '.2f' if step < 0.1 else '.1f')}  0  0          source type, max dist type, atten type, sample step, dirflag, synflag",
              "1.0                         aleatory seg wt",
              f"{dip:g}  0.0                  dip, depth to top"]
     if poly is None:
@@ -164,9 +172,16 @@ def source_block(name, stype, grid, dip, strikes, both, thick, mmin, mmax, hx, h
 
 def grid_file(path, lon0, lat0, nx, ny, d, rate):
     rows = [f"{lon0 + i * d:10.4f}{lat0 + j * d:10.4f}{rate:12.4e}" for i in range(nx) for j in range(ny)]
+    write_grid(path, rows, d)
+
+
+def write_grid(path, rows, d, clip=None):
+    """Grid file from its cell lines; clip: the zone boundary (lon, lat vertices)."""
     with open(path, "w") as f:
         f.write("    1\ntest grid (lon, lat of the SW corner of each cell, rate)\n")
         f.write(f"{len(rows)}  {d:g}  {d:g}\n" + "\n".join(rows) + "\n")
+        if clip:
+            f.write(f"CLIP  {len(clip)}\n" + "".join(f"{x:10.4f}{y:10.4f}\n" for x, y in clip))
 
 
 def write_case(case, title, blocks, grids, gmms=GMM_AB06, levels=LEVELS):
@@ -317,3 +332,44 @@ VEE = [source_block("VE3", 10, None, poly=rect(0.5), edges="0", **VEK),
 write_case("VE_PolyEdges", "Type 10 strict and leaky edges", VEE, {},
            levels="""6
 0.00001  0.001  0.01  0.05  0.1  0.3""")
+
+# VF: a 0.4 x 0.4 deg grid (0.1 deg cells) from 0.1 deg east of the site. The
+# rectangle passes through the middle of the outer cells, so each outer cell's
+# rate is on half of it (a quarter at the corners).
+VF0 = (SITE[0] + 0.1, SITE[1] - 0.2)
+VF_BOX = [(VF0[0] + a, VF0[1] + b) for a, b in ((0.05, 0.05), (0.35, 0.05), (0.35, 0.35), (0.05, 0.35))]
+VF_AROUND = [(VF0[0] + a, VF0[1] + b) for a, b in ((-0.1, -0.1), (0.5, -0.1), (0.5, 0.5), (-0.1, 0.5), (-0.1, -0.1))]
+VF_TRI = [(VF0[0] + a, VF0[1] + b) for a, b in ((0.38, 0.01), (0.38, 0.39), (0.02, 0.39))]
+
+
+def vf_rows(d, inside):
+    """0.1 deg cells of rate 1, or their rate on the 0.05 deg cells inside the rectangle."""
+    if not inside:
+        return [f"{VF0[0] + i * d:10.4f}{VF0[1] + j * d:10.4f}{1.0:12.4e}" for i in range(4) for j in range(4)]
+    rows = []
+    for i in range(1, 7):
+        for j in range(1, 7):
+            share = (1.0 if i in (1, 6) else 0.5) * (1.0 if j in (1, 6) else 0.5)
+            rows.append(f"{VF0[0] + i * d:10.4f}{VF0[1] + j * d:10.4f}{share:12.4e}")
+    return rows
+
+
+VF = []
+for name, stype, grid in (("VF1", 3, "grid_box.dat"), ("VF2", 3, "grid_fine.dat"), ("VF3", 9, "grid_box.dat"),
+                          ("VF4", 9, "grid_fine.dat"), ("VF5", 9, "grid_around.dat"), ("VF6", 9, "grid_whole.dat"),
+                          ("VF7", 3, "grid_tri.dat")):
+    VF.append(source_block(name, stype, grid, 90, STR5 if stype == 9 else None, 1, 15, 5.0, 6.5, -999, -999,
+                           (-4.25, 1.0), (-777, -1.931, 0.349), step=0.05))
+write_case("VF_GridClip", "Grid cells clipped to the zone boundary", VF, {},
+           levels="""6
+0.00001  0.001  0.01  0.05  0.1  0.3""")
+VF_IN = os.path.join(ROOT, "VF_GridClip", "Input")
+write_grid(os.path.join(VF_IN, "grid_box.dat"), vf_rows(0.1, False), 0.1, VF_BOX)
+write_grid(os.path.join(VF_IN, "grid_fine.dat"), vf_rows(0.05, True), 0.05)
+write_grid(os.path.join(VF_IN, "grid_around.dat"), vf_rows(0.1, False), 0.1, VF_AROUND)
+write_grid(os.path.join(VF_IN, "grid_whole.dat"), vf_rows(0.1, False), 0.1)
+# only the cells with a part inside the triangle (NE corner beyond its long side)
+write_grid(os.path.join(VF_IN, "grid_tri.dat"),
+           [r for k, r in enumerate(vf_rows(0.1, False))
+            if (min(0.1 * (k // 4 + 1), 0.38) - 0.02) / 0.36 + (min(0.1 * (k % 4 + 1), 0.39) - 0.01) / 0.38 > 1.0],
+           0.1, VF_TRI)

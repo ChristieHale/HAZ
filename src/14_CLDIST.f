@@ -592,7 +592,8 @@ c --------------------------------------------------------------------
 
       subroutine S14_CalcDistDensity1 ( iFlt, grid_a, grid_x, grid_y,
      1           grid_dx, grid_dy, grid_n, distDensity, dr, nr,
-     2           x0, y0, step, VarXstepFlag)
+     2           x0, y0, step, VarXstepFlag, grid_long, grid_lat,
+     3           grid_dlong, grid_dlat )
 
       implicit none
       include 'pfrisk.h'
@@ -600,10 +601,15 @@ c --------------------------------------------------------------------
       integer grid_n(MAX_FLT), iFlt, nr, i, nx, ny, ix, iy, iBin, VarXstepFlag
       real grid_a(MAX_FLT,MAX_GRID), grid_x(MAX_GRID), grid_y(MAX_GRID),
      1     grid_dx, grid_dy, distDensity(MAX_DIST1), dr, x0, y0,
-     2     step, x, y, horDist, sum, rate1
+     2     step, x, y, horDist, sum, rate1,
+     3     grid_long(MAX_FLT,MAX_GRID), grid_lat(MAX_FLT,MAX_GRID),
+     4     grid_dlong(MAX_FLT), grid_dlat(MAX_FLT)
+      integer nIn
+      logical, allocatable :: mask(:,:)
 
       nx = grid_dx/step + 1
       ny = grid_dy/step + 1
+      allocate ( mask(nx,ny) )
       write (*,'( 3f10.4)')grid_dx, grid_dy, step
       sum = 0.0
 
@@ -614,11 +620,18 @@ C     Reset distdensity array.
 
       do i=1,grid_n(iFlt)
         sum = sum + grid_a(iFlt,i)
-        rate1 = grid_a(iFlt,i)/(nx*ny)
+c       Sub-cells inside the source zone (all without a CLIP polygon)
+        call S40_CellMask ( iFlt, grid_long(iFlt,i), grid_lat(iFlt,i),
+     1       grid_dlong(iFlt), grid_dlat(iFlt), nx, ny, mask, nIn )
+        rate1 = grid_a(iFlt,i)/nIn
         x = step/2. + grid_x(i)
         do ix=1,nx
           y = step/2. + grid_y(i)
           do iy=1,ny
+             if ( .not. mask(ix,iy) ) then
+               y = y + step
+               cycle
+             endif
              horDist = sqrt( (x-x0)**2 + (y-y0)**2 )
 c            variable horizontal discretization
              if (VarXstepFlag .eq. 1) then
@@ -648,6 +661,8 @@ c            variable horizontal discretization
           x = x + step
         enddo
       enddo
+
+      deallocate ( mask )
 
 c     Normalize density function
       if (sum .ne. 0) then

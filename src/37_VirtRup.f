@@ -273,7 +273,8 @@ c     (a '/' ends a list-directed read without error, leaving the rest as set)
 c ---------------------------------------------------------------------
 
       subroutine S37_CalcDistDensityAz ( iFlt, grid_a, grid_x, grid_y,
-     1           grid_dx, grid_dy, grid_n, x0, y0, step, VarXstepFlag, xStep )
+     1           grid_dx, grid_dy, grid_n, x0, y0, step, VarXstepFlag, xStep,
+     2           grid_long, grid_lat, grid_dlong, grid_dlat )
 
 c     Rate density by horizontal distance bin and azimuth sector, as
 c     S14_CalcDistDensity1 (same sub-cells, same distance bins, same
@@ -292,8 +293,12 @@ c     angle to north at the centre of each bin is set too (vrGc, vrGs).
      1        VarXstepFlag
       real grid_a(MAX_FLT,MAX_GRID), grid_x(MAX_GRID), grid_y(MAX_GRID),
      1     grid_dx, grid_dy, x0, y0, step, xStep, x, y, horDist, az, span, dr,
-     2     r_horiz, cg, sg, f(4), S38_Size, a, amax
+     2     r_horiz, cg, sg, f(4), S38_Size, a, amax,
+     3     grid_long(MAX_FLT,MAX_GRID), grid_lat(MAX_FLT,MAX_GRID),
+     4     grid_dlong(MAX_FLT), grid_dlat(MAX_FLT)
       real*8 sum, rate1
+      integer nIn
+      logical, allocatable :: mask(:,:)
 
       vrNSect = 18
       span = 180.
@@ -316,19 +321,28 @@ c     angle to north at the centre of each bin is set too (vrGc, vrGs).
 
       nx = grid_dx/step + 1
       ny = grid_dy/step + 1
+      allocate ( mask(nx,ny) )
       sum = 0.d0
 
       do i=1,grid_n(iFlt)
         sum = sum + grid_a(iFlt,i)
-        rate1 = grid_a(iFlt,i)/(nx*ny)
-        if ( rate1 .eq. 0.d0 ) cycle
-c       Gulf Coast path: from the cell's closest point (0 in the site's cell)
+        if ( grid_a(iFlt,i) .eq. 0. ) cycle
+c       Sub-cells inside the source zone (all without a CLIP polygon)
+        call S40_CellMask ( iFlt, grid_long(iFlt,i), grid_lat(iFlt,i),
+     1       grid_dlong(iFlt), grid_dlat(iFlt), nx, ny, mask, nIn )
+        rate1 = grid_a(iFlt,i)/nIn
+c       Gulf Coast path: from the cell's closest point (0 in the site's cell;
+c       of the whole cell also when it is clipped)
         if ( gcOn ) call S38_Path ( max(grid_x(i),min(x0,grid_x(i)+grid_dx)) - x0,
      1       max(grid_y(i),min(y0,grid_y(i)+grid_dy)) - y0, gcZ, f )
         x = step/2. + grid_x(i)
         do ix=1,nx
           y = step/2. + grid_y(i)
           do iy=1,ny
+             if ( .not. mask(ix,iy) ) then
+               y = y + step
+               cycle
+             endif
              horDist = sqrt( (x-x0)**2 + (y-y0)**2 )
              if (VarXstepFlag .eq. 1) then
                if (horDist .lt. 10.) then
@@ -364,6 +378,8 @@ c       Gulf Coast path: from the cell's closest point (0 in the site's cell)
           x = x + step
         enddo
       enddo
+
+      deallocate ( mask )
 
 c     Gulf Coast path terms: means of each bin and sector, and its class
       if ( gcOn ) then

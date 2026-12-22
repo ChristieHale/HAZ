@@ -48,6 +48,8 @@ c     and between min and max long and lat
           j = j + 1
         endif
       enddo
+c     Optional zone boundary: cells cut by it are clipped
+      call S40_RdClip ( iFlt, 11 )
       close (11)
       grid_n(iFlt) = j - 1
       rate_scale = sum1/sum

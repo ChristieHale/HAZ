@@ -60,6 +60,25 @@ the PC method. With the Gulf Coast adjustment and models 7501-7517 only, the
 ZTOR bins are replaced by the mean and variance of the ZTOR adjustment in each
 Rrup bin (the variance is added to sigma squared).
 
+### Zone boundary of a gridded source (types 3 and 9)
+
+A grid file may end with the polygon of its source zone, after the last cell:
+
+```
+CLIP  50                    number of vertices
+-87.27002  31.51676         long, lat (the last may repeat the first)
+...
+```
+
+A cell cut by the polygon then has its rate only on the sub-cells (of the sample
+step's size) whose centres are inside it; the cell's rate is unchanged. Use it when
+the rates are those of the parts of the cells inside the zone, as in the CEUS SSC
+files. Epicentres are inside the zone; ruptures may extend beyond it. If the part
+inside is too small to hold a sub-cell's centre, the sub-cell closest to the
+polygon is used. A cell wholly outside the polygon stops the run. The Gulf Coast
+path of a cut cell is still that from the whole cell's closest point. Without the
+block nothing changes, and older versions of HAZ ignore it (`src/40_GridClip.f`).
+
 ## Source type 10 (areal zone with virtual finite ruptures)
 
 Source type 10 is an areal source zone (polygon, as type 2) in which each
@@ -169,6 +188,19 @@ The case is also run with a third model of negligible weight, which brings back
 the direct calculation; the curves of the first two models must agree with those
 from the shared probabilities (within 1% for the single ruptures, which fall
 between nodes, and 0.3% for the gridded source with ZTOR bins).
+
+### VF_GridClip
+
+Gridded sources with a CLIP polygon, on a 0.4 x 0.4 deg grid of 0.1 deg cells near
+the site:
+
+- VF1 (type 3) and VF3 (type 9): a rectangle through the middle of the outer
+  cells, against the same rates on 0.05 deg cells inside it (VF2, VF4); within 1%.
+  The sample step is 0.05 km, because the sub-cells do not fill a cell exactly.
+- VF5, VF6 (type 9): a polygon around the whole grid, against none; identical.
+- VF7 (type 3): a triangle; its nearest point gives the minimum distance.
+
+The test also gives a grid a polygon elsewhere, which must stop the run.
 
 ### VE_PolySingle
 

@@ -33,6 +33,10 @@ VE_PolyEdges: type 10 with leaky edges, strict edges, one strict edge, and a
 zone narrower than the rupture; the nearest rupture must stop at a strict edge
 (or, cut, reach it exactly) and the rate must be unchanged.
 
+VF_GridClip: grid cells clipped to the source's zone boundary (types 3 and 9),
+against the same rates on finer cells inside the boundary; a boundary around
+the whole grid changes nothing.
+
 Strikes are geographic: the tests turn each into the site frame by the angle
 between north at the rupture and the frame's y axis, as HAZ does.
 """
@@ -328,3 +332,39 @@ def test_poly_edges(tmp_path):
     assert d_zone - 0.1 <= f["VE8"]["dist_min"] <= d_zone + step + 0.1 + 0.02 * d_zone, (f["VE8"]["dist_min"], d_zone)
     # strict edges move rate away from the site
     assert f["VE4"]["rate"][-1] < f["VE3"]["rate"][-1]
+
+
+def test_grid_clip(tmp_path):
+    m = run_case("VF_GridClip", tmp_path)
+    r = {f["name"].strip(): np.array(f["rate"]) for f in m["faults"]}
+    dmin = {f["name"].strip(): f["dist_min"] for f in m["faults"]}
+    # every rupture exceeds the first level: the rate (0.01) is unchanged
+    assert m["ampl"][0] == pytest.approx(1e-5)
+    for name, v in r.items():
+        assert v[0] == pytest.approx(0.01, rel=1e-3), name
+    # clipped cells against the same rates on finer cells, points and ruptures
+    for a, b in (("VF1", "VF2"), ("VF3", "VF4")):
+        ratio = r[a] / r[b]
+        assert np.all(np.abs(ratio - 1) < 0.01), (a, ratio)
+    # clipping matters: the whole cells reach closer to the site
+    assert r["VF6"][-1] > 1.05 * r["VF3"][-1]
+    # a boundary around the grid leaves it as it is
+    assert np.array_equal(r["VF5"], r["VF6"])
+    # triangle: nearest point (epicentral; the shallowest depth is within 1 km)
+    lon0, lat0 = SITE[0] + 0.1, SITE[1] - 0.2
+    tri = [project(lon0 + a, lat0 + b) for a, b in ((0.38, 0.01), (0.38, 0.39), (0.02, 0.39))]
+    d = min(seg_dist((0.0, 0.0), tri[k], tri[(k + 1) % 3]) for k in range(3))
+    assert d - 1.0 <= dmin["VF7"] <= d + 2.0, (dmin["VF7"], d)
+
+
+def test_grid_clip_wrong_zone(tmp_path):
+    """A polygon that leaves whole cells outside stops the run."""
+    work = tmp_path / "wrong"
+    shutil.copytree(os.path.join(CASES, "VF_GridClip", "Input"), work)
+    grid = work / "grid_box.dat"
+    head = grid.read_text().split("CLIP")[0]
+    lon, lat = SITE[0] + 2, SITE[1] + 2
+    grid.write_text(head + f"CLIP 3\n{lon} {lat}\n{lon + 1} {lat}\n{lon} {lat + 1}\n")
+    out = subprocess.run([os.path.abspath(HAZ_BIN)], input="0\n0\nRun_VF_GridClip.txt\n", text=True,
+                         cwd=work, capture_output=True)
+    assert out.returncode != 0 and "cell outside the CLIP polygon" in out.stdout
