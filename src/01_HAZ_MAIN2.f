@@ -2,7 +2,7 @@
 
 c     Probabilisitic Seismic Hazard Program (PSHA)
 
-      use vr_mod, only: vrFlag, vrNBin, vrW, vrG1, vrG2
+      use vr_mod, only: vrMom, vrMag, vrDzM, vrDzV, ztOn, ztDz, ztFm, vrFlag, vrNBin, vrW, vrG1, vrG2
       use gcr_mod, only: gcOn, gcMu, gcNB, gcVr, gcS1, gcS2, gcMode,
      1                    gcIb, gcPb, gcPx, gcDe
       implicit none
@@ -26,6 +26,18 @@ c       iClV     number of out1 blocks of cluster curves written for this site
      1        nClAtten, nClParam, nClFtype, nClWidth, nClSeg, iClV
       integer nClGc, iGc
       logical gcSpread
+
+c     All ground-motion models of a rupture at once (see 39_RupHaz.f)
+      logical fastGM, hFast
+
+c     Shared table for sources with virtual ruptures (see 39_RupTab.f)
+      logical useTab, S39_TabOK
+      real*8 hTab(MAX_INTEN,MAX_PROB), eTab(MAX_INTEN,MAX_PROB), ebTab(MAX_EPS,MAX_INTEN,MAX_PROB)
+      real gmLn(MAX_ATTEN), gmSg(MAX_ATTEN), lgTestP(MAX_INTEN)
+      integer gmMix(MAX_ATTEN), iE, nGcB
+      real*8 eBin(MAX_EPS,MAX_INTEN), eSum(MAX_INTEN),
+     1       hWtC(MAX_INTEN,MAX_PROB,MAX_ATTEN,MAX_FTYPE), hWtG(MAX_INTEN,MAX_PROB,MAX_ATTEN,MAX_FTYPE),
+     2       hGc(MAX_INTEN,MAX_PROB,MAX_ATTEN,MAX_FTYPE,4), hC
 
 c     Write Program information to the screen.
       write (*,*) '*********************************'
@@ -128,6 +140,7 @@ c     be cleared for every source and width branch).
 C *** SPEEDUP EDIT (Stage 2): hoist accumulator starts at zero; it is reset
 C     to zero entry by entry each time it is applied (end of each magnitude)
       hG = 0.d0
+      hGc = 0.d0
 C *** END SPEEDUP EDIT
 
 c     Loop Over Number of Sites
@@ -137,6 +150,7 @@ c     Loop Over Number of Sites
 c      Read site coordinates and properties
        read (13,*,err=2101) SiteX, SiteY, vs, depthvs10, depthvs15, D25, vrup, forearc
        call S37_SetSite ( SiteX, SiteY, iCoor )
+       call S39_TabClear ()
        call S38_SetSite ( SiteX, SiteY, iCoor, nFlt, sourceType, synchron, vrFlag )
 
 c      Read site-specific site amplification
@@ -296,6 +310,10 @@ c          site's frame
      1       call S37_PolySetup ( iFlt, nfp(iFlt), fLong(iFlt,1,1:nfp(iFlt)),
      2             fLat(iFlt,1,1:nfp(iFlt)), xFlt(1,1:nfp(iFlt)),
      3             yFlt(1,1:nfp(iFlt)), sampleStep(iFlt) )
+         elseif ( sourceType(iFlt) .eq. 3 .and. iFltWidth .gt. 1 ) then
+c          Gridded seismicity: the density (and that by azimuth) does not
+c          depend on the fault width; kept from the first width
+           continue
          elseif ( sourceType(iFlt) .eq. 3 ) then
            call S14_CalcDistDensity1 ( iFlt, grid_a, grid_x, grid_y, grid_dx,
      1             grid_dy, grid_n, distDensity, xStep(iFlt), nLocXAS,
@@ -383,6 +401,54 @@ C     is replaced by these sums. Source type 7 and PC runs keep the original loo
           hUsed = .false.
 C *** END SPEEDUP EDIT
 
+c         Virtual ruptures and models of M, Rrup and ZTOR only, no cluster or
+c         Gulf Coast adjustment: probabilities from the shared table
+          useTab = ( vrFlag(iFlt) .ge. 1 .and. .not. gcOn .and. clPass .eq. 0
+     1         .and. nFtype(iFlt) .eq. 1 .and. synchron(iFlt) .eq. 0 .and. .not. allZeroMag )
+          if ( useTab ) then
+            do iProb=1,nProb
+              if ( PCflag(iProb) .ne. 0 .or. ( fltDirect(iFlt) .eq. 1 .and.
+     1             dirflag(iProb) .ge. 1 ) ) useTab = .false.
+            enddo
+          endif
+          if ( useTab ) useTab = S39_TabOK ( nProb, nAtten, attenType(iFlt), jcalc, scalc )
+
+c         The same rate by test level and GMM: for a cluster's member in the
+c         contribution pass the allocation factor depends on them and on the
+c         branch (0 in the probability pass, which adds no hazard)
+          if ( sourceType(iFlt) .ne. 7 .and. .not. allZeroMag ) then
+            jType = attenType(iFlt)
+            do iFtype=1,nFtype(iFlt)
+             do iProb=1,nProb
+              do iAtten=1,nAtten(iProb,jType)
+               if ( clPass .ne. 2 ) then
+                hC = hWtRate(iFtype)
+                if ( clPass .eq. 1 ) hC = 0.d0
+                do jInten=1,nInten(iProb)
+                 hWtC(jInten,iProb,iAtten,iFtype) = hC
+                enddo
+               else
+                do jInten=1,nInten(iProb)
+                 hWtC(jInten,iProb,iAtten,iFtype) = 0.d0
+                enddo
+                do iParam=1,nParamVar(iFlt,iFltWidth)
+                 hC = wtout(iFlt,iParam,iFltWidth,iFtype)*al_segWt(iFlt)*segwt1(iFlt)*hRate(iParam)
+                 if ( hC .ne. 0.d0 ) then
+                  do jInten=1,nInten(iProb)
+                   hWtC(jInten,iProb,iAtten,iFtype) = hWtC(jInten,iProb,iAtten,iFtype)
+     1                 + hC*sMem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth)
+                  enddo
+                 endif
+                enddo
+               endif
+               do jInten=1,nInten(iProb)
+                hWtG(jInten,iProb,iAtten,iFtype) = hWtC(jInten,iProb,iAtten,iFtype)*gm_wt(iProb,jType,iAtten)
+               enddo
+              enddo
+             enddo
+            enddo
+          endif
+
 c         Echo magnitude integration step over magnitude to the screen
 c         as a check of the programs progress.
           if (sourceType(iFlt) .ne. 7) then
@@ -418,6 +484,11 @@ c           Compute Rupture Width and Probability of Rupture Width
 
 c       Source type 9: virtual finite ruptures binned by Rrup. The location
 c       loops below then run over the Rrup bins (nLocX bins, nLocY = 1).
+c       ZTOR adjustment by moments where the shared table is not used because
+c       of the Gulf Coast adjustment (without it the ZTOR bins cost little)
+        vrMag = mag
+        vrMom = 0
+        if ( vrFlag(iFlt) .ge. 1 .and. gcOn ) call S39_MomOn ( nProb, nAtten, attenType(iFlt), jcalc, scalc, vrMom )
         if ( vrFlag(iFlt) .eq. 1 ) then
           call S37_VirtRupDensity ( iFlt, distDensity, nLocXAS, xStep(iFlt),
      1         yStep(iFlt), faultWidth(iFlt,iFltWidth), grid_top(iFlt,1),
@@ -535,6 +606,15 @@ C *** SPEEDUP EDIT (Stage 2): per-rupture epsilon-independent hazard sum
                  hHsum(jInten) = 0.d0
                enddo
 C *** END SPEEDUP EDIT
+c              No source type 7, PC method, synchronous rupture or directivity:
+c              all GMMs at once below
+               fastGM = ( sourceType(iFlt) .ne. 7 .and. PCflag(iProb) .eq. 0
+     1              .and. synchron(iFlt) .eq. 0
+     2              .and. ( fltDirect(iFlt) .ne. 1 .or. dirflag(iProb) .lt. 1 ) )
+               if ( useTab ) goto 552
+               ztOn = ( vrMom .gt. 0 )
+               if ( ztOn ) ztDz = vrDzM(iLocX)
+               ztFm = 0.
                do 550 iAtten = 1,nAtten(iProb,jType)
 
 c               Check for negative jcalc values which will set the corresponding sigma to
@@ -673,8 +753,17 @@ C               Adjust sigma value if sigvaradd .ne. 0.0
                   sigmaY = sqrt(sigmaY*sigmaY + sigvaradd(iProb,jType,iAtten) )
                 endif
 
+c               and the variance of the ZTOR adjustment within the bin
+                if ( ztOn ) sigmaY = sqrt( sigmaY*sigmaY + ztFm*ztFm*vrDzV(iLocX) )
+
 c               Check that sigma is not less than zero (0.0001)
                 if (sigmaY .lt. 0.0001 ) sigmaY = 0.0001
+
+                if ( fastGM ) then
+                  gmLn(iAtten) = lgInten
+                  gmSg(iAtten) = sigmaY
+                  goto 550
+                endif
 
 c               Reset SigmaTotal variable
                 sigmaTotal = sigmaY
@@ -971,6 +1060,49 @@ c                     Sum up the weighted PC coeff for each PC Coeff
  540             continue
  549            continue
  550           continue
+               ztOn = .false.
+ 552           continue
+
+               if ( fastGM ) then
+                 hPAleat = dble(pArea)*dble(pWidth)*dble(pLocX)*dble(pLocY(iLocY))
+                 do iAtten=1,nAtten(iProb,jType)
+                   gmMix(iAtten) = iMixture(iProb,jType,iAtten)
+                 enddo
+                 lgTestP(1:nInten(iProb)) = lgTestInten(iProb,1:nInten(iProb))
+                 eBin(1:nEpsBins,1:nInten(iProb)) = 0.d0
+                 eSum(1:nInten(iProb)) = 0.d0
+                 gcSpread = .false.
+                 if ( gcOn ) gcSpread = ( gcNB .gt. 1 .or. gcVr(1) .gt. 0. .or. clPass .eq. 1 )
+                 nGcB = 1
+                 if ( clPass .eq. 1 ) nGcB = nClGc
+                 if ( useTab ) then
+                  if ( iProb .eq. 1 ) call S39_TabBin ( mag, distRup, ZTOR, hPAleat, hWtRate(1),
+     1                 nProb, nInten, nAtten, jType, jcalc, scalc, sigfix, sigvaradd, gmScale,
+     2                 iMixture, gm_wt, specT, lgTestInten, sigTrunc, nEpsBins, epsBins,
+     3                 hTab, eTab, ebTab )
+                  period1(jType,iProb) = specT(iProb)
+                  hHsum(1:nInten(iProb)) = hTab(1:nInten(iProb),iProb)
+                  eSum(1:nInten(iProb)) = eTab(1:nInten(iProb),iProb)
+                  eBin(1:nEpsBins,1:nInten(iProb)) = ebTab(1:nEpsBins,1:nInten(iProb),iProb)
+                 else
+                 call S39_RupHaz ( nAtten(iProb,jType), nInten(iProb), gmLn, gmSg,
+     1                gmMix, lgTestP, sigTrunc(iProb), hPAleat, hWtG(1,iProb,1,iFtype),
+     2                nEpsBins, epsBins, hG(1,iProb,1,iFtype),
+     3                hHsum, eBin, eSum, gcSpread, nGcB, hGc(1,iProb,1,iFtype,1),
+     4                iProb, lgTestInten )
+                 endif
+                 hUsed = .true.
+                 if ( iProb .eq. 1 ) p1_sum = p1_sum + hWtP1(iFtype)*hPAleat
+                 do jInten=1,nInten(iProb)
+                   e_bar(iProb,jInten) = e_bar(iProb,jInten) + eSum(jInten)
+                   e_bar_s(iFlt,iProb,jInten) = e_bar_s(iFlt,iProb,jInten) + eSum(jInten)
+                   do iE=1,nEpsBins-1
+                     if ( eBin(iE,jInten) .ne. 0.d0 )
+     1                 HazBins(iMagBin,iDistBin,iE,iProb,jInten) =
+     2                   HazBins(iMagBin,iDistBin,iE,iProb,jInten) + eBin(iE,jInten)
+                   enddo
+                 enddo
+               endif
 
 C *** SPEEDUP EDIT (Stage 2): epsilon-independent hazard and deaggregation
 C     sums for this rupture (all multipliers are fixed for the rupture)
@@ -1012,12 +1144,43 @@ C     fractile arrays:  tempHaz  += hRate(iParam)*sum(pRock*pAleat)
 C                       tempHaz1 += hRate(iParam)*gm_wt*sum(pRock*pAleat)
           if ( hUsed ) then
             jType = attenType(iFlt)
+            if ( useTab ) call S39_TabSum ( mag, jType, nProb, nInten, nAtten, hG )
             do iFtype=1,nFtype(iFlt)
              do iProb=1,nProb
+              hFast = ( PCflag(iProb) .eq. 0 .and. synchron(iFlt) .eq. 0
+     1             .and. ( fltDirect(iFlt) .ne. 1 .or. dirflag(iProb) .lt. 1 ) )
               do iAtten=1,nAtten(iProb,jType)
                do jInten=1,nInten(iProb)
                 hQ = hG(jInten,iProb,iAtten,iFtype)
-                if ( hQ .ne. 0.d0 ) then
+c               GMC tornado sum
+                if ( hFast ) tempHaz2(jType,jInten,iProb,iAtten) = tempHaz2(jType,jInten,iProb,iAtten)
+     1                 + hQ*hWtC(jInten,iProb,iAtten,iFtype)
+                if ( clPass .eq. 1 ) then
+c                Cluster's probability pass: the member's probability
+                 do iGc=1,nClGc
+                  if ( nClGc .gt. 1 ) then
+                   hQ = hGc(jInten,iProb,iAtten,iFtype,iGc)
+                   hGc(jInten,iProb,iAtten,iFtype,iGc) = 0.d0
+                  endif
+                  if ( hQ .ne. 0.d0 ) then
+                   do iParam=1,nParamVar(iFlt,iFltWidth)
+                    Pmem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth,iGc) =
+     1                Pmem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth,iGc)
+     2                + hQ*pMag(iParam,iFltWidth)
+                   enddo
+                  endif
+                 enddo
+                 hG(jInten,iProb,iAtten,iFtype) = 0.d0
+                elseif ( clPass .eq. 2 .and. hQ .ne. 0.d0 ) then
+c                Contribution pass: only the curves averaged over the GMMs
+                 hHw = hQ*gm_wt(iProb,jType,iAtten)
+                 do iParam=1,nParamVar(iFlt,iFltWidth)
+                  tempHaz1(iParam,jInten,iProb,iFtype) = hRate(iParam)*hHw
+     1                *sMem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth)
+     2                + tempHaz1(iParam,jInten,iProb,iFtype)
+                 enddo
+                 hG(jInten,iProb,iAtten,iFtype) = 0.d0
+                elseif ( hQ .ne. 0.d0 ) then
                  hHw = hQ*gm_wt(iProb,jType,iAtten)
                  do iParam=1,nParamVar(iFlt,iFltWidth)
                   tempHaz(iParam,jInten,iProb,iAtten,iFtype) = hRate(iParam)*hQ

@@ -21,6 +21,10 @@ gridded source the ZTOR bins must leave the plain-median hazard unchanged.
 Needs the NGA-East median tables: NGAEAST_TABLES, or the RTest11 link
 tests/reference/RTest11/Input/H.7.1_Median_Models; skipped otherwise.
 
+VD_ZtorAdj is also run with a third model of negligible weight, which makes HAZ
+compute every rupture bin directly instead of from the table shared by the
+sources (src/39_RupTab.f); the first two models' curves must agree.
+
 VE_PolySingle: source type 10 (polygon with virtual ruptures) with one
 epicentre and one rupture per source, Rrup computed here; VE2 is far enough
 east of the site that the rupture's strike must be taken at the rupture.
@@ -58,9 +62,9 @@ CELL = (-90.00 + 0.12, 35.00 + 0.04)  # SW corner of the single VB grid cell
 MAG = 6.05
 
 
-def run_case(case, tmp_path, tables=False):
+def run_case(case, tmp_path, tables=False, cases=CASES):
     work = tmp_path / case
-    shutil.copytree(os.path.join(CASES, case, "Input"), work, symlinks=True)
+    shutil.copytree(os.path.join(cases, case, "Input"), work, symlinks=True)
     if tables:
         link = work / "H.7.1_Median_Models"
         if os.path.lexists(link):
@@ -248,6 +252,29 @@ def test_ztor_adjustment(tmp_path):
     # ZTOR bins alone do not change the plain-median hazard of the gridded source
     r = c[(3, 1)] / c[(4, 1)]
     assert np.all(np.abs(r - 1) < 0.005), r
+
+
+@pytest.mark.skipif(not os.path.isdir(TABLES), reason="set NGAEAST_TABLES to H.7.1_Median_Models")
+def test_shared_table(tmp_path):
+    """The probabilities shared by the sources (39_RupTab.f) against the direct
+    calculation, which a third model of negligible weight brings back."""
+    run_case("VD_ZtorAdj", tmp_path / "table", tables=True)
+    src = tmp_path / "cases" / "VD_ZtorAdj"
+    shutil.copytree(os.path.join(CASES, "VD_ZtorAdj"), src, symlinks=True)
+    run = src / "Input" / "Run_VD_ZtorAdj.txt"
+    lines = run.read_text().split("\n")
+    i = next(k for k, v in enumerate(lines) if "Number of GM Models" in v)
+    lines[i] = "3" + lines[i][1:]
+    lines.insert(i + 3, "-102  0.0  0.0  1.0E-9  0.0  0  -1  0.503442     (AB06)")
+    run.write_text("\n".join(lines))
+    run_case("VD_ZtorAdj", tmp_path / "direct", tables=True, cases=str(tmp_path / "cases"))
+    a, b = (read_out1(str(tmp_path / d / "VD_ZtorAdj" / "VD_ZtorAdj_Site1.out1")) for d in ("table", "direct"))
+    assert len(b) == 3 * len(a) // 2
+    diff = {k: np.max(np.abs(a[k] / b[k] - 1)) for k in a}
+    # single ruptures (sources 1, 2) fall between nodes; the gridded ones average out
+    assert max(v for k, v in diff.items() if k[0] <= 2) < 0.01, diff
+    assert max(v for k, v in diff.items() if k[0] == 3) < 0.003, diff
+    assert any(v > 0 for v in diff.values())  # the two ways were both used
 
 
 def test_poly_single(tmp_path):

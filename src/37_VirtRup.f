@@ -133,6 +133,18 @@ c     Occupied (Rrup, ZTOR) bins of the current rupture (S37_VirtRupDensity)
       real vrW(VR_NOUT), vrRrup(VR_NOUT), vrRjb(VR_NOUT), vrZtor(VR_NOUT),
      1     vrHypo(VR_NOUT), vrG1(4,VR_NOUT), vrG2(4,VR_NOUT)
 
+c     ZTOR adjustment by moments (S39_MomOn): the bins are not split by ZTOR;
+c     each keeps the rate-weighted mean and variance of dZTOR of the NGA-East
+c     ZTOR adjustment (S34_dZTOR, for magnitude vrMag) instead
+c     vrMom       0 = ZTOR bins, 1 = mean and variance, 2 = mean only
+c     ztOn, ztDz  the adjustment uses dZTOR = ztDz in place of the ZTOR argument
+c     ztFm        its coefficient f_M, returned by S34_NGAEast_ZtorAdj
+      integer vrMom
+      logical ztOn
+      real vrMag, ztDz, ztFm, vrDzM(VR_NOUT), vrDzV(VR_NOUT)
+      real*8, allocatable :: accDz(:,:,:), accDz2(:,:,:)
+      data vrMom, ztOn / 0, .false. /
+
       end module vr_mod
 
 c ---------------------------------------------------------------------
@@ -596,6 +608,7 @@ c     Ruptures with both Rrup and Rjb beyond distmax are left out.
 
       hdr = vrHdr(iFlt)
       dzt = vrDZt(iFlt)
+      if ( vrMom .gt. 0 ) dzt = 0.
 
       pi = 3.1415926
       sinD = sin(abs(dip)*pi/180.)
@@ -716,6 +729,12 @@ c     when dzt = 0)
         if ( size(accW,3) .ne. nc ) deallocate ( accW, accLnR, accRjb,
      1       accZtor, accHypo )
       endif
+      if ( vrMom .gt. 0 ) then
+        if ( allocated(accDz) ) deallocate ( accDz, accDz2 )
+        allocate ( accDz(VR_NBIN,1,nc), accDz2(VR_NBIN,1,nc) )
+        accDz = 0.d0
+        accDz2 = 0.d0
+      endif
       if ( .not. allocated(accW) ) allocate ( accW(VR_NBIN,VR_NZT,nc),
      1     accLnR(VR_NBIN,VR_NZT,nc), accRjb(VR_NBIN,VR_NZT,nc),
      2     accZtor(VR_NBIN,VR_NZT,nc), accHypo(VR_NBIN,VR_NZT,nc) )
@@ -751,18 +770,26 @@ c     Gulf Coast path class gcCls (1 without the adjustment)
       implicit none
       real rrup, rjb, ztor, zc, dzt
       real*8 w
+      real lr
       integer k, kz, kc
+      real dz
 
-      k = floor( log(max(rrup,0.1))/VR_DLNR ) + VR_OFF
+      lr = log(max(rrup,0.1))
+      k = floor( lr/VR_DLNR ) + VR_OFF
       k = max( 1, min( VR_NBIN, k ) )
       kz = 1
       if ( dzt .gt. 0. ) kz = min( VR_NZT, floor( max(ztor,0.)/dzt ) + 1 )
       kc = gcCls
       accW(k,kz,kc) = accW(k,kz,kc) + w
-      accLnR(k,kz,kc) = accLnR(k,kz,kc) + w*log(max(rrup,0.1))
+      accLnR(k,kz,kc) = accLnR(k,kz,kc) + w*lr
       accRjb(k,kz,kc) = accRjb(k,kz,kc) + w*rjb
       accZtor(k,kz,kc) = accZtor(k,kz,kc) + w*ztor
       accHypo(k,kz,kc) = accHypo(k,kz,kc) + w*zc
+      if ( vrMom .gt. 0 ) then
+        call S34_dZTOR ( vrMag, ztor, dz )
+        accDz(k,1,kc) = accDz(k,1,kc) + w*dz
+        accDz2(k,1,kc) = accDz2(k,1,kc) + w*dz*dz
+      endif
       if ( gcOn ) then
         accG1(:,k,kz,kc) = accG1(:,k,kz,kc) + w*gcP1
         accG2(:,k,kz,kc) = accG2(:,k,kz,kc) + w*gcP2
@@ -795,6 +822,12 @@ c     with the rate-weighted means of each bin
               vrRjb(vrNBin) = min( accRjb(k,kz,kc)/accW(k,kz,kc), vrRrup(vrNBin) )
               vrZtor(vrNBin) = accZtor(k,kz,kc)/accW(k,kz,kc)
               vrHypo(vrNBin) = accHypo(k,kz,kc)/accW(k,kz,kc)
+              if ( vrMom .gt. 0 ) then
+                vrDzM(vrNBin) = accDz(k,kz,kc)/accW(k,kz,kc)
+                vrDzV(vrNBin) = max( 0.d0, accDz2(k,kz,kc)/accW(k,kz,kc)
+     1                          - (accDz(k,kz,kc)/accW(k,kz,kc))**2 )
+                if ( vrMom .eq. 2 ) vrDzV(vrNBin) = 0.
+              endif
               if ( gcOn ) then
                 vrG1(:,vrNBin) = accG1(:,k,kz,kc)/accW(k,kz,kc)
                 vrG2(:,vrNBin) = accG2(:,k,kz,kc)/accW(k,kz,kc)
@@ -1348,6 +1381,7 @@ c     rates are scaled.
 
       hdr = vrHdr(iFlt)
       dzt = vrDZt(iFlt)
+      if ( vrMom .gt. 0 ) dzt = 0.
       pi = 3.1415926
       sinD = sin(abs(dip)*pi/180.)
       cosD = cos(abs(dip)*pi/180.)

@@ -27,6 +27,10 @@ c ---------------------------------------------------------------------
      2     lnSAf(4), lnSAfm(2), period1
       character*80 table, dummy, freq_ch(MAX_FREQ)
       character*10 number
+      integer iscSave, i1, i2
+      real mSave, rSave, tSave, lf1, lspecF, dlf, lr1, lr2, lrr
+      save iscSave, mSave, rSave, tSave, i1, i2, lf1, lspecF, dlf, lr1, lr2, lrr
+      data mSave, rSave, tSave, iscSave / -999., -999., -999., 0 /
 
       common/GMTable/ iflagRead, table_m, table_r, table_lnSA, nsc
 
@@ -42,11 +46,11 @@ c ---------------------------------------------------------------------
 c     number of scenarios in the NGA-East Tables (rows)
       nsc = 374
 
-c     write the model number integer into a string
-      write(number, '(i0)') imod
-
 c     read in the NGA-East Tables
       if (iflagRead(imod) .eq. 0) then
+c       write the model number integer into a string
+        write(number, '(i0)') imod
+        mSave = -999.
         do ifreq=1,MAX_FREQ
           table = 'H.7.1_Median_Models/'//TRIM(freq_ch(ifreq))//'/NGA_East_Model_'//trim(adjustl(number))//'.csv'
           open (404,file=table,status='old')
@@ -93,7 +97,13 @@ c     Check for PGA, PGV
         goto 1019
       endif
 
-c     find frequencies for interpolation
+c     find frequencies for interpolation (kept from the last call if the
+c     period is the same)
+      if (specT .gt. 0.0 .and. specT .eq. tSave) then
+        f1 = i1
+        f2 = i2
+        goto 1019
+      endif
       if (specT .gt. 0.0) then
         specF = 1./specT
         f1 = 0
@@ -102,6 +112,12 @@ c     find frequencies for interpolation
           if (specF .ge. freq(ifreq) .and. specF .le. freq(ifreq+1) ) then
             f1 = ifreq
             f2 = ifreq+1
+            i1 = f1
+            i2 = f2
+            tSave = specT
+            lf1 = alog(freq(f1))
+            lspecF = alog(specF)
+            dlf = alog(freq(f1))-alog(freq(f2))
             goto 1019
           endif
         enddo
@@ -119,22 +135,30 @@ c     specified spectral period is outside range defined by ground motion model
       write (*,*)
       stop 99
 
-c     find magnitudes and distances for interpolation
- 1019 m1d1 = 0
-      m1d2 = 0
-      m2d1 = 0
-      m2d2 = 0
-      do isc=1,nsc
-        if (m .ge. table_m(isc) .and. m .le. table_m(isc+34) ) then
-          if (Rrup .ge. table_r(isc) .and. Rrup .le. table_r(isc+1)) then
-            m1d1 = isc
-            m1d2 = isc + 1
-            m2d1 = isc + 34
-            m2d2 = isc + 35
-            goto 1020
+c     find magnitudes and distances for interpolation (kept from the last
+c     call if they are the same: the 17 models share one set of rows)
+ 1019 if ( m .ne. mSave .or. Rrup .ne. rSave ) then
+        iscSave = 0
+        do isc=1,nsc-35
+          if (m .ge. table_m(isc) .and. m .le. table_m(isc+34) ) then
+            if (Rrup .ge. table_r(isc) .and. Rrup .le. table_r(isc+1)) then
+              iscSave = isc
+              goto 1018
+            endif
           endif
+        enddo
+ 1018   mSave = m
+        rSave = Rrup
+        if ( Rrup .gt. 1. .and. iscSave .gt. 0 ) then
+          lr1 = alog(table_r(iscSave))
+          lr2 = alog(table_r(iscSave+1))
+          lrr = alog(Rrup)
         endif
-      enddo
+      endif
+      m1d1 = iscSave
+      m1d2 = iscSave + 1
+      m2d1 = iscSave + 34
+      m2d2 = iscSave + 35
 
 c     Set lnSAf for PGA, PGV
  1020 if (specT .eq. 0.0) then
@@ -152,14 +176,14 @@ c     Set lnSAf for PGA, PGV
       endif
 
 c     interpolate between frequencies
-      lnSAf(1) = ((((table_lnSA(imod,f1,m1d1)-table_lnSA(imod,f2,m1d1))/(alog(freq(f1))-alog(freq(f2))))
-     1                *(alog(freq(f1))-alog(specF)))-table_lnSA(imod,f1,m1d1))*(-1)
-      lnSAf(2) = ((((table_lnSA(imod,f1,m1d2)-table_lnSA(imod,f2,m1d2))/(alog(freq(f1))-alog(freq(f2))))
-     1                *(alog(freq(f1))-alog(specF)))-table_lnSA(imod,f1,m1d2))*(-1)
-      lnSAf(3) = ((((table_lnSA(imod,f1,m2d1)-table_lnSA(imod,f2,m2d1))/(alog(freq(f1))-alog(freq(f2))))
-     1                *(alog(freq(f1))-alog(specF)))-table_lnSA(imod,f1,m2d1))*(-1)
-      lnSAf(4) = ((((table_lnSA(imod,f1,m2d2)-table_lnSA(imod,f2,m2d2))/(alog(freq(f1))-alog(freq(f2))))
-     1                *(alog(freq(f1))-alog(specF)))-table_lnSA(imod,f1,m2d2))*(-1)
+      lnSAf(1) = ((((table_lnSA(imod,f1,m1d1)-table_lnSA(imod,f2,m1d1))/dlf)
+     1                *(lf1-lspecF))-table_lnSA(imod,f1,m1d1))*(-1)
+      lnSAf(2) = ((((table_lnSA(imod,f1,m1d2)-table_lnSA(imod,f2,m1d2))/dlf)
+     1                *(lf1-lspecF))-table_lnSA(imod,f1,m1d2))*(-1)
+      lnSAf(3) = ((((table_lnSA(imod,f1,m2d1)-table_lnSA(imod,f2,m2d1))/dlf)
+     1                *(lf1-lspecF))-table_lnSA(imod,f1,m2d1))*(-1)
+      lnSAf(4) = ((((table_lnSA(imod,f1,m2d2)-table_lnSA(imod,f2,m2d2))/dlf)
+     1                *(lf1-lspecF))-table_lnSA(imod,f1,m2d2))*(-1)
 
 c     interpolate between magnitudes
  1021 lnSAfm(1) = ((((lnSAf(1)-lnSAf(3))/(table_m(m1d1)-table_m(m2d1)))
@@ -173,8 +197,8 @@ c     (the USGS/OpenQuake implementation is log-log at all distances, with Rrup 
         lnY = ((((lnSAfm(1)-lnSAfm(2))/(table_r(m1d1)-table_r(m1d2)))
      1                *(table_r(m1d1)-Rrup))-lnSAfm(1))*(-1)
       else
-        lnY = ((((lnSAfm(1)-lnSAfm(2))/(alog(table_r(m1d1))-alog(table_r(m1d2))))
-     1                *(alog(table_r(m1d1))-alog(Rrup)))-lnSAfm(1))*(-1)
+        lnY = ((((lnSAfm(1)-lnSAfm(2))/(lr1-lr2))
+     1                *(lr1-lrr))-lnSAfm(1))*(-1)
       endif
 
 c     convert ground motion to units of gals (ok even for PGV, gets converted back)
@@ -517,12 +541,13 @@ c    negative dZTOR when E + 2 > 10 (M < 5.1).
 c ---------------------------------------------------------------------
       subroutine S34_NGAEast_ZtorAdj ( m, ztor, specT, lnadj, iflag )
 
+      use vr_mod, only: ztOn, ztDz, ztFm
       implicit none
-      integer NF, NE
-      parameter (NF=16, NE=10)
+      integer NF
+      parameter (NF=16)
       integer iflag, i
-      real m, ztor, specT, lnadj, f, b1, b2, x, fm, e, dz
-      real freq(NF), cb1(NF), cb2(NF), em(NE), ez(NE)
+      real m, ztor, specT, lnadj, f, b1, b2, x, fm, dz
+      real freq(NF), cb1(NF), cb2(NF)
 
       data freq / 0.1, 0.133, 0.2, 0.25, 0.333, 0.5, 0.667, 1.0, 1.333, 2.0,
      1            2.5, 3.333, 4.0, 5.0, 6.67, 10.0 /
@@ -532,8 +557,6 @@ c ---------------------------------------------------------------------
       data cb2 / 0.0173, 0.0173, 0.0173, 0.0173, 0.02875, 0.03055, 0.03174,
      1           0.02996, 0.02646, 0.0161, 0.00821, -0.00069, -0.00768,
      2           -0.01457, -0.01457, -0.01457 /
-      data em / 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.2 /
-      data ez / 10.0, 10.0, 8.9, 8.0, 6.7, 4.3, 2.0, 0.0, 0.0, 0.0 /
 
 c     Coefficients at the requested frequency
       if ( specT .eq. -1.0 ) then
@@ -571,6 +594,31 @@ c     Magnitude scaling f_M
         fm = b1 + b2
       endif
 
+c     dZTOR (or the mean over a bin of virtual ruptures)
+      if ( ztOn ) then
+        dz = ztDz
+      else
+        call S34_dZTOR ( m, ztor, dz )
+      endif
+      ztFm = fm
+
+      lnadj = fm*dz
+      return
+      end
+
+c ---------------------------------------------------------------------
+
+      subroutine S34_dZTOR ( m, ztor, dz )
+
+c     dZTOR of the NGA-East ZTOR adjustment (see S34_NGAEast_ZtorAdj)
+
+      implicit none
+      integer NE, i
+      parameter (NE=10)
+      real m, ztor, dz, e, em(NE), ez(NE)
+      data em / 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.2 /
+      data ez / 10.0, 10.0, 8.9, 8.0, 6.7, 4.3, 2.0, 0.0, 0.0, 0.0 /
+
 c     Expected ZTOR for this magnitude (Table 13-6)
       if ( m .le. em(1) ) then
         e = ez(1)
@@ -592,6 +640,5 @@ c     dZTOR
         dz = 0.0
       endif
 
-      lnadj = fm*dz
       return
       end

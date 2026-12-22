@@ -13,6 +13,26 @@
       real jbdist, rupdist, seismodist, baseDepth, depth, specT, factor, a, b, faddmag
       character*80 attenName
       character*10 number
+      character*80 zName(17)
+      save zName
+      data zName /
+     1 'NGAEast_2018_MedianModel_No1_with_ZTOR_adjustment',
+     2 'NGAEast_2018_MedianModel_No2_with_ZTOR_adjustment',
+     3 'NGAEast_2018_MedianModel_No3_with_ZTOR_adjustment',
+     4 'NGAEast_2018_MedianModel_No4_with_ZTOR_adjustment',
+     5 'NGAEast_2018_MedianModel_No5_with_ZTOR_adjustment',
+     6 'NGAEast_2018_MedianModel_No6_with_ZTOR_adjustment',
+     7 'NGAEast_2018_MedianModel_No7_with_ZTOR_adjustment',
+     8 'NGAEast_2018_MedianModel_No8_with_ZTOR_adjustment',
+     9 'NGAEast_2018_MedianModel_No9_with_ZTOR_adjustment',
+     1 'NGAEast_2018_MedianModel_No10_with_ZTOR_adjustment',
+     2 'NGAEast_2018_MedianModel_No11_with_ZTOR_adjustment',
+     3 'NGAEast_2018_MedianModel_No12_with_ZTOR_adjustment',
+     4 'NGAEast_2018_MedianModel_No13_with_ZTOR_adjustment',
+     5 'NGAEast_2018_MedianModel_No14_with_ZTOR_adjustment',
+     6 'NGAEast_2018_MedianModel_No15_with_ZTOR_adjustment',
+     7 'NGAEast_2018_MedianModel_No16_with_ZTOR_adjustment',
+     8 'NGAEast_2018_MedianModel_No17_with_ZTOR_adjustment' /
       integer intflag, iflag, vs30_class, iBranch
       integer iflag01, iflag02, iflag04, iflag10, foreArc, regionflag, basinflag, msasflag
       integer coefcountRrup, coefcountRjb, iAtten, iProb, jType, region
@@ -37,6 +57,12 @@ C LNY IS EXPECTED INTENSITY FOR THIS MAGNITUDE AND CLOSEST DISTANCE
       tau = 0.0
       phi = 0.0
       iflag = 0
+
+c     NGA-East models: go straight to them (the tests of all the other model
+c     numbers take longer than the models)
+      if ( jcalc .ge. 7501 .and. jcalc .le. 7517 ) goto 7500
+      if ( jcalc .ge. 7001 .and. jcalc .le. 7017 ) goto 7000
+      if ( jcalc .ge. 7101 .and. jcalc .le. 7106 ) goto 7000
 
 c  *** Turkey adjusted NGA1 models
       if (jcalc .eq. 9501 ) then
@@ -7579,6 +7605,7 @@ C     Adjust the Rjb distance sigma model
          endif
       endif
 
+ 7000 continue
 c ******* NGA-East 2018 Models *******
 c     Goulet et al., 2018 (PEER Report 2018/08) - Appendix H (17 median models)
 c     Model Numbers 7001 - 7017
@@ -8545,15 +8572,15 @@ C        Now call for the Ramos-Sepulveda et al. (2024) adjustment
          lnY = lnYHR + lnsiteAmp + lnAdj
          attenname = 'NGAEast_2018_MedianModel_No'//trim(adjustl(number))//'_with_S20_H20_RS24Adj'
        endif
+ 7500 continue
 c--------NGA-East 2018 Models with the NGA-East ZTOR adjustment (Section 13.2, App. H.3)
 c      Model Numbers 7501 - 7517
        if ( jcalc .ge. 7501 .and. jcalc .le. 7517 ) then
          imod = jcalc - 7500
-         write(number, '(i0)') imod
          call S34_NGAEast_Med ( mag, rupDist, specT, imod, period2, lnOrig, iflag )
          call S34_NGAEast_ZtorAdj ( mag, depthTop, specT, lnAdj, iflag )
          lnY = lnOrig + lnAdj
-         attenname = 'NGAEast_2018_MedianModel_No'//trim(adjustl(number))//'_with_ZTOR_adjustment'
+         attenname = zName(imod)
        endif
 c     Check for valid jcalc
       if ( lnY .gt. 1.0e10 ) then

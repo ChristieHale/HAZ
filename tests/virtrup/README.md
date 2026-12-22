@@ -44,6 +44,22 @@ the rupture and the frame's y axis, taken at the centre of each distance bin and
 10 deg azimuth sector. A few hundred km east or west of a site this angle is
 1-3 deg. With x, y input (iCoor = 0) strikes are used as given.
 
+### Probabilities shared by the sources
+
+For types 9 and 10 with models that depend on magnitude, Rrup and ZTOR only
+(NGA-East 7001-7017 and 7501-7517 with sigmas 7101-7106 or a fixed sigma), HAZ
+computes the exceedance probabilities once per site at nodes of magnitude,
+ln(Rrup) (every 0.02) and ZTOR (every 1 km) and shares them between sources,
+thickness branches and strikes (`src/39_RupTab.f`). Each bin's rate is split
+linearly between the nodes on either side, which keeps its mean Rrup and ZTOR.
+The table takes memory in proportion to the numbers of periods, ground-motion
+levels and models: about 2.5 GB for the CEUS model with 102 models, 14 levels
+and 3 periods. The bins are computed directly instead for any other model, and
+with the Gulf Coast adjustment, clusters, synchronous ruptures, directivity or
+the PC method. With the Gulf Coast adjustment and models 7501-7517 only, the
+ZTOR bins are replaced by the mean and variance of the ZTOR adjustment in each
+Rrup bin (the variance is added to sigma squared).
+
 ## Source type 10 (areal zone with virtual finite ruptures)
 
 Source type 10 is an areal source zone (polygon, as type 2) in which each
@@ -148,6 +164,11 @@ without (VD4) ZTOR bins, the 7001 curves must agree within 0.5%. Like RTest11,
 this case needs the NGA-East median tables (`H.7.1_Median_Models`) in its Input
 folder; `scripts/test_virtrup.py` takes them from `NGAEAST_TABLES` or the RTest11
 link, and skips the test without them.
+
+The case is also run with a third model of negligible weight, which brings back
+the direct calculation; the curves of the first two models must agree with those
+from the shared probabilities (within 1% for the single ruptures, which fall
+between nodes, and 0.3% for the gridded source with ZTOR bins).
 
 ### VE_PolySingle
 
