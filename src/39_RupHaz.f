@@ -179,7 +179,7 @@ c ------------------------------------------------------------------
 
       subroutine S39_MomOn ( nProb, nAtten, jType, jcalc, scalc, mode )
 
-c     ZTOR adjustment by moments if all models are 7501-7517 (otherwise the
+c     ZTOR adjustment by moments if all models are 7501-7517 or 7601-7617 (otherwise the
 c     ZTOR bins are kept)
 
       implicit none
@@ -191,7 +191,8 @@ c     ZTOR bins are kept)
       do iP=1,nProb
         do iA=1,nAtten(iP,jType)
           j = -jcalc(iP,jType,iA)
-          if ( j .lt. 7501 .or. j .gt. 7517 ) return
+          if ( .not. ( (j .ge. 7501 .and. j .le. 7517) .or.
+     1                 (j .ge. 7601 .and. j .le. 7617) ) ) return
         enddo
       enddo
       mode = 1

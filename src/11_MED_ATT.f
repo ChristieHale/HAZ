@@ -13,8 +13,9 @@
       real jbdist, rupdist, seismodist, baseDepth, depth, specT, factor, a, b, faddmag
       character*80 attenName
       character*10 number
-      character*80 zName(17)
-      save zName
+      character*80 zName(17), zNamR(17)
+      save zName, zNamR
+      data zNamR / 17*' ' /
       data zName /
      1 'NGAEast_2018_MedianModel_No1_with_ZTOR_adjustment',
      2 'NGAEast_2018_MedianModel_No2_with_ZTOR_adjustment',
@@ -61,6 +62,7 @@ C LNY IS EXPECTED INTENSITY FOR THIS MAGNITUDE AND CLOSEST DISTANCE
 c     NGA-East models: go straight to them (the tests of all the other model
 c     numbers take longer than the models)
       if ( jcalc .ge. 7501 .and. jcalc .le. 7517 ) goto 7500
+      if ( jcalc .ge. 7601 .and. jcalc .le. 7617 ) goto 7500
       if ( jcalc .ge. 7001 .and. jcalc .le. 7017 ) goto 7000
       if ( jcalc .ge. 7101 .and. jcalc .le. 7106 ) goto 7000
 
@@ -8581,6 +8583,21 @@ c      Model Numbers 7501 - 7517
          call S34_NGAEast_ZtorAdj ( mag, depthTop, specT, lnAdj, iflag )
          lnY = lnOrig + lnAdj
          attenname = zName(imod)
+       endif
+
+c--------NGA-East 2018 Models with the NGA-East ZTOR adjustment and the Ramos-Sepulveda et al. (2024)
+c        adjustments: 7501 - 7517 plus the RS24 term of 7301 - 7317, hard rock (VS30 = 3000 m/s), no
+c        site amplification
+c      Model Numbers 7601 - 7617
+       if ( jcalc .ge. 7601 .and. jcalc .le. 7617 ) then
+         imod = jcalc - 7600
+         call S34_NGAEast_Med ( mag, rupDist, specT, imod, period2, lnOrig, iflag )
+         call S34_NGAEast_ZtorAdj ( mag, depthTop, specT, lnAdj, iflag )
+         lnY = lnOrig + lnAdj
+         call S34_NGAEast_RS24Adj ( vs, specT, period2, lnAdj, iflag )
+         lnY = lnY + lnAdj
+         if ( zNamR(imod) .eq. ' ' ) zNamR(imod) = trim(zName(imod))//'_and_RS24Adj'
+         attenname = zNamR(imod)
        endif
 c     Check for valid jcalc
       if ( lnY .gt. 1.0e10 ) then

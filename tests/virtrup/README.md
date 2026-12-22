@@ -26,7 +26,7 @@ still allowed):
   hypocentre; 2/3 puts two thirds of the rupture above it).
 - `dZtor`: ZTOR bin width in km (default 0: no ZTOR bins). Each Rrup bin is
   split into ZTOR bins, so that ZTOR-dependent ground-motion models such as the
-  NGA-East ZTOR adjustment (models 7501-7517) see each bin's own mean ZTOR.
+  NGA-East ZTOR adjustment (models 7501-7517 and 7601-7617) see each bin's own mean ZTOR.
   It makes the runs slower (more bins).
 
 Each rupture is placed with its hypocentre at mid-length and HDR down the width,
@@ -47,7 +47,8 @@ the rupture and the frame's y axis, taken at the centre of each distance bin and
 ### Probabilities shared by the sources
 
 For types 9 and 10 with models that depend on magnitude, Rrup and ZTOR only
-(NGA-East 7001-7017 and 7501-7517 with sigmas 7101-7106 or a fixed sigma), HAZ
+(NGA-East 7001-7017, 7501-7517 and 7601-7617, with sigmas 7101-7106 or a fixed
+sigma), HAZ
 computes the exceedance probabilities once per site at nodes of magnitude,
 ln(Rrup) (every 0.02) and ZTOR (every 1 km) and shares them between sources,
 thickness branches and strikes (`src/39_RupTab.f`). Each bin's rate is split
@@ -56,7 +57,8 @@ The table takes memory in proportion to the numbers of periods, ground-motion
 levels and models: about 2.5 GB for the CEUS model with 102 models, 14 levels
 and 3 periods. The bins are computed directly instead for any other model, and
 with the Gulf Coast adjustment, clusters, synchronous ruptures, directivity or
-the PC method. With the Gulf Coast adjustment and models 7501-7517 only, the
+the PC method. With the Gulf Coast adjustment and models 7501-7517 and
+7601-7617 only, the
 ZTOR bins are replaced by the mean and variance of the ZTOR adjustment in each
 Rrup bin (the variance is added to sigma squared).
 
@@ -188,6 +190,11 @@ The case is also run with a third model of negligible weight, which brings back
 the direct calculation; the curves of the first two models must agree with those
 from the shared probabilities (within 1% for the single ruptures, which fall
 between nodes, and 0.3% for the gridded source with ZTOR bins).
+
+`test_ztor_rs24` runs it with models 7501 and 7601 (7501 plus the Ramos-Sepulveda et
+al. 2024 adjustment) at Vs30 3000 and 760 m/s, from the shared probabilities and
+directly: the ln-median difference must be that adjustment, and the same as between
+7301 and 7001.
 
 ### VF_GridClip
 

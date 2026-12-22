@@ -281,6 +281,33 @@ def test_shared_table(tmp_path):
     assert any(v > 0 for v in diff.values())  # the two ways were both used
 
 
+
+@pytest.mark.skipif(not os.path.isdir(TABLES), reason="set NGAEAST_TABLES to H.7.1_Median_Models")
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize("vs30", [3000.0, 760.0])
+def test_ztor_rs24(tmp_path, vs30, direct):
+    """7601 is 7501 plus the Ramos-Sepulveda et al. (2024) adjustment (PGA: mu -0.040,
+    b -0.346 for Vs30 above 1000 m/s, constant above 2000 m/s), the same as between 7301
+    and 7001; from the shared table and, with a model it does not cover, directly."""
+    src = tmp_path / "cases" / "VD_ZtorAdj"
+    shutil.copytree(os.path.join(CASES, "VD_ZtorAdj"), src, symlinks=True)
+    run = src / "Input" / "Run_VD_ZtorAdj.txt"
+    lines = run.read_text().split("\n")
+    i = next(k for k, v in enumerate(lines) if "Number of GM Models" in v)
+    models = [7501, 7601] + ([7001, 7301] if direct else [])
+    lines[i:i + 3] = [str(len(models))] + [f"-{j}  0.0  0.0  {1 / len(models)}  0.0  0  -1  0.6" for j in models]
+    text = "\n".join(lines)
+    assert text.count("  2000.0  ") == 1
+    run.write_text(text.replace("  2000.0  ", f"  {vs30}  "))
+    m = run_case("VD_ZtorAdj", tmp_path, tables=True, cases=str(tmp_path / "cases"))
+    c = read_out1(str(tmp_path / "VD_ZtorAdj" / "VD_ZtorAdj_Site1.out1"))
+    expect = -0.040 - (0.346 * np.log(2.0) if vs30 > 2000 else 0.0)
+    for pair in ((1, 2), (3, 4))[:len(models) // 2]:
+        for source in (1, 2):  # single ruptures
+            mu1, mu2, s1, s2 = ln_medians(c[(source, pair[0])], c[(source, pair[1])], np.array(m["ampl"]), 0.6)
+            assert s1 < 3e-3 and s2 < 3e-3
+            assert abs((mu2 - mu1) - expect) < 2e-3, (pair, source, mu2 - mu1, expect)
+
 def test_poly_single(tmp_path):
     m = run_case("VE_PolySingle", tmp_path)
     dmin = {f["name"].strip(): f["dist_min"] for f in m["faults"]}

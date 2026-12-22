@@ -26,7 +26,7 @@ c     over the occupied bins (nLocX = vrNBin, nLocY = 1), using the
 c     rate-weighted mean ln(Rrup), Rjb, ZTOR and hypocentre depth of each bin.
 c
 c     NGA-East medians depend on M and Rrup only (plus ZTOR with the ZTOR
-c     adjustment, models 7501-7517), so for those models the binning only
+c     adjustment, models 7501-7517, 7601-7617), so for those models the binning only
 c     approximates Rrup within a bin (about 1%).
 c
 c     Source type 10: areal source zone (polygon) with virtual finite

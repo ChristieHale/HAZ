@@ -1080,7 +1080,7 @@ c                     Sum up the weighted PC coeff for each PC Coeff
                   if ( iProb .eq. 1 ) call S39_TabBin ( mag, distRup, ZTOR, hPAleat, hWtRate(1),
      1                 nProb, nInten, nAtten, jType, jcalc, scalc, sigfix, sigvaradd, gmScale,
      2                 iMixture, gm_wt, specT, lgTestInten, sigTrunc, nEpsBins, epsBins,
-     3                 hTab, eTab, ebTab )
+     3                 vs, hTab, eTab, ebTab )
                   period1(jType,iProb) = specT(iProb)
                   hHsum(1:nInten(iProb)) = hTab(1:nInten(iProb),iProb)
                   eSum(1:nInten(iProb)) = eTab(1:nInten(iProb),iProb)

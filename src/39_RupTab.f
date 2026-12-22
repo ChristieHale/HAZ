@@ -1,6 +1,7 @@
 c     Table of exceedance probabilities shared by the sources with virtual
 c     ruptures (types 9 and 10). For models that depend on magnitude, Rrup and
-c     ZTOR only (NGA-East 7001-7017 and 7501-7517 with sigmas 7101-7106 or a
+c     ZTOR only (NGA-East 7001-7017, 7501-7517 and 7601-7617, whose further
+c     term depends on the site's Vs30, with sigmas 7101-7106 or a
 c     fixed sigma), a rupture bin of one source needs the same probabilities
 c     as the same bin of any other source, thickness branch or strike set, so
 c     they are computed once per site at nodes of (magnitude, ln Rrup, ZTOR)
@@ -65,7 +66,8 @@ c     True if all models of this attenuation type depend on M, Rrup and ZTOR onl
           j = -jcalc(iP,jType,iA)
           k = scalc(iP,jType,iA)
           if ( .not. ( (j .ge. 7001 .and. j .le. 7017) .or.
-     1                 (j .ge. 7501 .and. j .le. 7517) ) ) return
+     1                 (j .ge. 7501 .and. j .le. 7517) .or.
+     2                 (j .ge. 7601 .and. j .le. 7617) ) ) return
           if ( k .ge. 0 .and. ( k .lt. 7101 .or. k .gt. 7106 ) ) return
         enddo
       enddo
@@ -78,7 +80,7 @@ c ------------------------------------------------------------------
       subroutine S39_TabBin ( mag, rrup, ztor, hPA, hWt, nProb, nInten, nAtten,
      1           jType, jcalc, scalc, sigfix, sigvaradd, gmScale, iMixture,
      2           gm_wt, specT, lgTestInten, sigTrunc, nEps, epsBins,
-     3           hT, eT, ebT )
+     3           vs, hT, eT, ebT )
 
 c     One rupture bin: adds its probability hPA to the nodes (for S39_TabSum)
 c     and returns, by level and period, its weighted hazard (hT), hazard x
@@ -90,7 +92,7 @@ c     epsilon (eT) and hazard by epsilon bin (ebT)
       integer nProb, nInten(MAX_PROB), nAtten(MAX_PROB,4), jType,
      1        jcalc(MAX_PROB,4,MAX_ATTEN), scalc(MAX_PROB,4,MAX_ATTEN),
      2        iMixture(MAX_PROB,4,MAX_ATTEN), nEps
-      real mag, rrup, ztor, sigfix(MAX_PROB,4,MAX_ATTEN),
+      real mag, rrup, ztor, vs, sigfix(MAX_PROB,4,MAX_ATTEN),
      1     sigvaradd(MAX_PROB,4,MAX_ATTEN), gmScale(MAX_PROB,4,MAX_ATTEN),
      2     gm_wt(MAX_PROB,4,MAX_ATTEN), specT(MAX_PROB),
      3     lgTestInten(MAX_PROB,MAX_INTEN), sigTrunc(MAX_PROB), epsBins(MAX_EPS)
@@ -138,7 +140,7 @@ c           (the node past a bin near the tables' limit of 1500 km is put at it)
             call S39_TabNode ( mag, min( exp((ir-RT_OFF)*rtDR), max(rrup,1500.) ), (iz-1)*rtDZ, nProb,
      1           nInten, nAtten, jType, jcalc, scalc, sigfix, sigvaradd,
      2           gmScale, iMixture, gm_wt, specT, lgTestInten, sigTrunc,
-     3           nEps, epsBins )
+     3           nEps, epsBins, vs )
             n = rtN
             rtIdx(ir,iz,iM,jType) = n
           endif
@@ -165,7 +167,7 @@ c ------------------------------------------------------------------
 
       subroutine S39_TabNode ( mag, rrup, ztor, nProb, nInten, nAtten, jType,
      1           jcalc, scalc, sigfix, sigvaradd, gmScale, iMixture, gm_wt,
-     2           specT, lgTestInten, sigTrunc, nEps, epsBins )
+     2           specT, lgTestInten, sigTrunc, nEps, epsBins, vs )
 
 c     Add a node to the table
 
@@ -175,14 +177,14 @@ c     Add a node to the table
       integer nProb, nInten(MAX_PROB), nAtten(MAX_PROB,4), jType,
      1        jcalc(MAX_PROB,4,MAX_ATTEN), scalc(MAX_PROB,4,MAX_ATTEN),
      2        iMixture(MAX_PROB,4,MAX_ATTEN), nEps
-      real mag, rrup, ztor, sigfix(MAX_PROB,4,MAX_ATTEN),
+      real mag, rrup, ztor, vs, sigfix(MAX_PROB,4,MAX_ATTEN),
      1     sigvaradd(MAX_PROB,4,MAX_ATTEN), gmScale(MAX_PROB,4,MAX_ATTEN),
      2     gm_wt(MAX_PROB,4,MAX_ATTEN), specT(MAX_PROB),
      3     lgTestInten(MAX_PROB,MAX_INTEN), sigTrunc(MAX_PROB), epsBins(MAX_EPS)
       integer iP, iA, k, ic, is, nI, iMix(MAX_ATTEN), iflag
-      real lnY(MAX_ATTEN), sig(MAX_ATTEN), lgT(MAX_INTEN), lnM(34), sg(7101:7106), s,
+      real lnY(MAX_ATTEN), sig(MAX_ATTEN), lgT(MAX_INTEN), lnM(51), sg(7101:7106), s,
      1     per, adj
-      logical hM(34), hS(7101:7106)
+      logical hM(51), hS(7101:7106)
       real*8 hG(MAX_INTEN,MAX_PROB,MAX_ATTEN), wt(MAX_INTEN,MAX_PROB,MAX_ATTEN),
      1       hSum(MAX_INTEN), eBin(MAX_EPS,MAX_INTEN), eSum(MAX_INTEN),
      2       hGc(MAX_INTEN,MAX_PROB,MAX_ATTEN,MAX_FTYPE,4)
@@ -204,13 +206,18 @@ c     Add a node to the table
         hM = .false.
         hS = .false.
         do iA=1,nAtten(iP,jType)
-c         k = 1-17 for models 7001-7017, 18-34 for 7501-7517
+c         k = 1-17 for models 7001-7017, 18-34 for 7501-7517, 35-51 for 7601-7617
           k = mod( -jcalc(iP,jType,iA), 100 )
           if ( -jcalc(iP,jType,iA) .gt. 7500 ) k = k + 17
+          if ( -jcalc(iP,jType,iA) .gt. 7600 ) k = k + 17
           if ( .not. hM(k) ) then
             call S34_NGAEast_Med ( mag, rrup, specT(iP), mod(k-1,17)+1, per, lnM(k), iflag )
             if ( k .gt. 17 ) then
               call S34_NGAEast_ZtorAdj ( mag, ztor, specT(iP), adj, iflag )
+              lnM(k) = lnM(k) + adj
+            endif
+            if ( k .gt. 34 ) then
+              call S34_NGAEast_RS24Adj ( vs, specT(iP), per, adj, iflag )
               lnM(k) = lnM(k) + adj
             endif
             lnM(k) = lnM(k) - 6.89
