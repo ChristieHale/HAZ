@@ -2,14 +2,17 @@
 
 c     Probabilisitic Seismic Hazard Program (PSHA)
 
-      use vr_mod, only: vrFlag, vrNBin, vrW
+      use vr_mod, only: vrFlag, vrNBin, vrW, vrG1, vrG2
+      use gcr_mod, only: gcOn, gcMu, gcNB, gcVr, gcS1, gcS2, gcMode,
+     1                    gcIb, gcPb, gcPx, gcDe
       implicit none
       include 'pfrisk.h'
       include 'declare1.h'
 
 c     Clustered sequences (source type 8), see 36_Cluster.f:
 c       clPass   0 = ordinary source, 1 = probability pass, 2 = contribution pass
-c       Pmem     member exceedance probabilities P_k (pass 1)
+c       Pmem     member exceedance probabilities P_k (pass 1); last index:
+c                Gulf Coast adjustment branch (nClGc = 4 with GCR mode 2 or 3)
 c       Pclu     cluster probability P_c = 1 - prod_k (1 - P_k), for each
 c                segmentation model of the cluster's fault system
 c       sMem     each member's factor in pass 2: the allocation factors
@@ -17,10 +20,12 @@ c                s = P_c / sum_k P_k of the models that include the member,
 c                weighted by the models' weights, over the member's total
 c                segmentation weight
 c       iClV     number of out1 blocks of cluster curves written for this site
-      real*8, allocatable :: Pmem(:,:,:,:,:,:,:), sMem(:,:,:,:,:,:,:),
+      real*8, allocatable :: Pmem(:,:,:,:,:,:,:,:), sMem(:,:,:,:,:,:,:),
      1                       Pclu(:,:,:,:,:,:,:)
       integer clPass, iClFirst, iClLast, kMem, nClMem, nClInten,
      1        nClAtten, nClParam, nClFtype, nClWidth, nClSeg, iClV
+      integer nClGc, iGc
+      logical gcSpread
 
 c     Write Program information to the screen.
       write (*,*) '*********************************'
@@ -132,6 +137,7 @@ c     Loop Over Number of Sites
 c      Read site coordinates and properties
        read (13,*,err=2101) SiteX, SiteY, vs, depthvs10, depthvs15, D25, vrup, forearc
        call S37_SetSite ( SiteX, SiteY, iCoor )
+       call S38_SetSite ( SiteX, SiteY, iCoor, nFlt, sourceType, synchron, vrFlag )
 
 c      Read site-specific site amplification
        if ( soilAmpFlag .eq. 1 ) then
@@ -214,7 +220,9 @@ c       First member of a cluster: start the probability pass
      1         nAtten, attenType, nParamVar, nFtype, nWidth, nClMem,
      2         nClInten, nClAtten, nClParam, nClFtype, nClWidth )
           nClSeg = nSegModel(iClFirst)
-          allocate ( Pmem(nClMem,nClInten,nProb,nClAtten,nClParam,nClFtype,nClWidth),
+          nClGc = 1
+          if ( gcOn .and. gcMode .ge. 2 ) nClGc = 4
+          allocate ( Pmem(nClMem,nClInten,nProb,nClAtten,nClParam,nClFtype,nClWidth,nClGc),
      1               sMem(nClMem,nClInten,nProb,nClAtten,nClParam,nClFtype,nClWidth),
      2               Pclu(nClInten,nProb,nClAtten,nClParam,nClFtype,nClWidth,nClSeg) )
           Pmem = 0.0d0
@@ -256,6 +264,11 @@ c        Convert Long, Lat to x,y in km and put into new array (1-D)
      1           sourceType(iFlt), nDD(iFlt), siteX, siteY, fLat, fLong, fZ,
      2           grid_lat, grid_long, grid_dlat, grid_dlong, nPts, xFlt, yFlt,
      3           zFlt, grid_x, grid_y, grid_dx, grid_dy, x0, y0, z0)
+
+c        Gulf Coast adjustment: one path per source (types 1, 2, 8 and 10)
+         if ( gcOn .and. vrFlag(iFlt) .ne. 1 )
+     1     call S38_SrcPath ( iFlt, sourceType(iFlt), nfp(iFlt),
+     2          xFlt(1,1:nfp(iFlt)), yFlt(1,1:nfp(iFlt)), x0, y0 )
 
 c        Turn fault into a grid
          if ( sourceType(iFlt) .eq. 1 .or. sourceType(iFlt) .eq. 5 .or. sourceType(iFlt) .eq. 6 ) then
@@ -505,6 +518,14 @@ c             Loop over ftypes
 c             Loop Over Number of Problems (e.g. spectral periods)
               do 560 iProb=1,nProb
                jType = attenType(iFlt)
+c              Gulf Coast adjustment of this rupture (or bin) at this period
+               if ( gcOn ) then
+                 if ( vrFlag(iFlt) .eq. 1 ) then
+                   call S38_Shift ( iProb, vrG1(1,iLocX), vrG2(1,iLocX), .true. )
+                 else
+                   call S38_Shift ( iProb, gcS1, gcS2, .false. )
+                 endif
+               endif
 C *** SPEEDUP EDIT (Stage 1, GMM cache): new rupture/ftype/period -> empty cache
                nCacheMed = 0
                nCacheSig = 0
@@ -573,6 +594,8 @@ C *** END SPEEDUP EDIT
 
 c               Add epistemic uncertainty term (constant shift) to median
                 lgInten = lgInten + gmScale(iProb,jType,iAtten)
+c               and the mean Gulf Coast shift
+                if ( gcOn ) lgInten = lgInten + gcMu
 
 C               Second Median Call for Complex/Splay Rupture Median
 C               Ground Motions will be SRSS with main rupture median ground motions.
@@ -728,6 +751,13 @@ C                 so the members use the original loop below
      1                       .and. clPass .eq. 0 )
 C *** END SPEEDUP EDIT
 
+c                  Gulf Coast adjustment with a spread of shifts: exceedance
+c                  probabilities at all test levels
+                   gcSpread = .false.
+                   if ( gcOn ) gcSpread = ( gcNB .gt. 1 .or. gcVr(1) .gt. 0. .or. clPass .eq. 1 )
+                   if ( gcSpread ) call S38_Pex ( lgInten, lgTestInten, sigmaTotal, iProb,
+     1                  nInten(iProb), sigTrunc(iProb), iMixture(iProb,jType,iAtten) )
+
 c                  Loop over test ground motion values
                    do 510 jInten = 1, nInten(iProb)
 
@@ -739,8 +769,11 @@ c                    Check for PC method, calculate the PC coefficients for this
                      else
 
 c                     Traditional method (not PC method)
+c                     Gulf Coast adjustment with a spread of shifts
+                      if ( gcSpread ) then
+                        pRock = gcPx(jInten)
 c                     Check for mixture model distribution, compute Probability of exceeding test
-                      if ( iMixture(iProb,jType,iAtten)  .eq. 0 ) then
+                      elseif ( iMixture(iProb,jType,iAtten)  .eq. 0 ) then
                         pRock = pxceed3 (lgInten, lgTestInten, sigmaTotal, iProb,jInten,sigTrunc(iProb))
                       else
                        sigma1 = sigmaTotal*0.8
@@ -756,6 +789,9 @@ c                   Compute number of standard deviations (epsilon) to reach tes
                       epsilon1 = 0.0
                     else
                       epsilon1 = ( lgtestInten(iProb,jInten)-lgInten )/sigmaTotal
+c                     Gulf Coast branches: from their mean median, weighted by
+c                     the branches' exceedance probabilities
+                      if ( gcSpread ) epsilon1 = epsilon1 - gcDe(jInten)/sigmaTotal
                     endif
 
 c                   Set bin for epsilon deaggregation
@@ -831,8 +867,16 @@ c                    Sum up probability (w/o ground motion) as a check
 c                    Cluster probability pass: add to the member's exceedance
 c                    probability only (no rate, no Prob Activity, no output)
                      if ( clPass .eq. 1 ) then
-                       Pmem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth) =
-     1                   Pmem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth) + p1*prock
+                       if ( nClGc .gt. 1 ) then
+                         do iGc=1,nClGc
+                           Pmem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth,iGc) =
+     1                       Pmem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth,iGc)
+     2                       + p1*gcPb(gcIb(iGc),jInten)
+                         enddo
+                         goto 500
+                       endif
+                       Pmem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth,1) =
+     1                   Pmem(kMem,jInten,iProb,iAtten,iParam,iFtype,iFltWidth,1) + p1*prock
                        goto 500
                      endif
 
@@ -1051,7 +1095,7 @@ c       pass at the first member; after the contribution pass, release storage
         if ( clPass .eq. 1 .and. iFlt .eq. iClLast ) then
           call S36_ClusterCombine ( Pmem, sMem, Pclu, iClFirst, nClMem,
      1         nClInten, nProb, nClAtten, nClParam, nClFtype, nClWidth,
-     2         nClSeg, segModelFlag, segModelWt1, segWt1 )
+     2         nClSeg, segModelFlag, segModelWt1, segWt1, nClGc )
           clPass = 2
           iFlt = iClFirst - 1
         elseif ( clPass .eq. 2 .and. iFlt .eq. iClLast ) then

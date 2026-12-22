@@ -259,7 +259,7 @@ c ----------------------------------------------------------------------
 
       subroutine S36_ClusterCombine ( Pmem, sMem, Pclu, iClFirst, nClMem,
      1           nClInten, nProb, nClAtten, nClParam, nClFtype, nClWidth,
-     2           nClSeg, segModelFlag, segModelWt1, segWt1 )
+     2           nClSeg, segModelFlag, segModelWt1, segWt1, nClGc )
 
 c     Combines the members' exceedance probabilities on each epistemic
 c     branch (matched by index), at each test level, and for each
@@ -281,19 +281,27 @@ c     where w_s is the weight of model s and segWt1_k = sum of those w_s.
 c     Pass 2 multiplies each contribution of member k by sMem_k and, as for
 c     any segment, by segWt1_k, so on every branch the members'
 c     contributions add up to alpha * ProbAct * sum_s w_s P_c,s.
+c
+c     With the four Gulf Coast adjustment branches (nClGc = 4, see
+c     38_GulfCoast.f) the members are combined on each branch, and P_c,s and
+c     sum_k P_k are averages over the branches.
 
+      use gcr_mod, only: gcWt
       implicit none
       include 'pfrisk.h'
 
       integer iClFirst, nClMem, nClInten, nProb, nClAtten, nClParam,
      1        nClFtype, nClWidth, nClSeg, segModelFlag(MAX_FLT,100)
       real segModelWt1(MAX_FLT,100), segWt1(MAX_FLT)
-      real*8 Pmem(nClMem,nClInten,nProb,nClAtten,nClParam,nClFtype,nClWidth),
+      real*8 Pmem(nClMem,nClInten,nProb,nClAtten,nClParam,nClFtype,nClWidth,nClGc),
      1       sMem(nClMem,nClInten,nProb,nClAtten,nClParam,nClFtype,nClWidth),
      2       Pclu(nClInten,nProb,nClAtten,nClParam,nClFtype,nClWidth,nClSeg)
 
-      integer k, j, iProb, iAtten, iParam, iFtype, iWidth, iSeg
-      real*8 Pk, Pc, sumP, s
+      integer k, j, iProb, iAtten, iParam, iFtype, iWidth, iSeg, iGc, nClGc
+      real*8 Pk, Pc, sumP, s, PcAve, wGc(4)
+
+      wGc = 1.0d0
+      if ( nClGc .gt. 1 ) wGc = gcWt
 
       do iWidth=1,nClWidth
        do iFtype=1,nClFtype
@@ -305,15 +313,20 @@ c     contributions add up to alpha * ProbAct * sum_s w_s P_c,s.
                sMem(k,j,iProb,iAtten,iParam,iFtype,iWidth) = 0.0d0
              enddo
              do iSeg=1,nClSeg
-               Pc = 0.0d0
+               PcAve = 0.0d0
                sumP = 0.0d0
-               do k=1,nClMem
-                 if ( segModelFlag(iClFirst+k-1,iSeg) .eq. 1 ) then
-                   Pk = min( max( Pmem(k,j,iProb,iAtten,iParam,iFtype,iWidth), 0.0d0 ), 1.0d0 )
-                   sumP = sumP + Pk
-                   Pc = Pc + Pk * ( 1.0d0 - Pc )
-                 endif
+               do iGc=1,nClGc
+                 Pc = 0.0d0
+                 do k=1,nClMem
+                   if ( segModelFlag(iClFirst+k-1,iSeg) .eq. 1 ) then
+                     Pk = min( max( Pmem(k,j,iProb,iAtten,iParam,iFtype,iWidth,iGc), 0.0d0 ), 1.0d0 )
+                     sumP = sumP + wGc(iGc) * Pk
+                     Pc = Pc + Pk * ( 1.0d0 - Pc )
+                   endif
+                 enddo
+                 PcAve = PcAve + wGc(iGc) * Pc
                enddo
+               Pc = PcAve
                Pclu(j,iProb,iAtten,iParam,iFtype,iWidth,iSeg) = Pc
                if ( sumP .gt. 0.0d0 ) then
                  s = Pc / sumP

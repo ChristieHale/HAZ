@@ -7,6 +7,7 @@
      5               sCalc, sigfix, bnumflag, cfcoefrrup, cfcoefrjb,
      6               coefcountrrup, coefcountRjb, iMixture, version, starttime )
 
+      use gcr_mod, only: gcMode, gcK
       implicit none
       include 'pfrisk.h'
 
@@ -227,6 +228,16 @@ c     Read bins for de-aggregating the hazard
       read (13,*,err=2017) (XcostBins(k),k=1,nXcostBins)
 
       read (13,*,err=2018) soilAmpFlag
+
+c     Optional Gulf Coast adjustment (38_GulfCoast.f)
+      gcMode = 0
+      gcK = 1
+      read (13,'( a)',iostat=ios) distLine
+      if ( ios .eq. 0 .and. distLine(1:3) .eq. 'GCR' ) then
+        call S38_RdInput ( distLine, nProb, specT, PCflag )
+      else
+        backspace (13)
+      endif
 
       call itime(starttime)
 

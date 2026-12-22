@@ -122,14 +122,16 @@ c     the polygon (vrNV edges, closed) and the strict edges
       real vsX1(VR_MAXEDGE), vsY1(VR_MAXEDGE), vsX2(VR_MAXEDGE),
      1     vsY2(VR_MAXEDGE)
 
-c     Accumulators of the geometry pass, by ln(Rrup) bin and ZTOR bin
-      real*8, allocatable :: accW(:,:), accLnR(:,:), accRjb(:,:),
-     1       accZtor(:,:), accHypo(:,:)
+c     Accumulators of the geometry pass, by ln(Rrup) bin, ZTOR bin and Gulf
+c     Coast path class (one class without the adjustment); accG1 and accG2
+c     are for the Gulf Coast path terms and their squares (38_GulfCoast.f)
+      real*8, allocatable :: accW(:,:,:), accLnR(:,:,:), accRjb(:,:,:),
+     1       accZtor(:,:,:), accHypo(:,:,:), accG1(:,:,:,:), accG2(:,:,:,:)
 
 c     Occupied (Rrup, ZTOR) bins of the current rupture (S37_VirtRupDensity)
       integer vrNBin
       real vrW(VR_NOUT), vrRrup(VR_NOUT), vrRjb(VR_NOUT), vrZtor(VR_NOUT),
-     1     vrHypo(VR_NOUT)
+     1     vrHypo(VR_NOUT), vrG1(4,VR_NOUT), vrG2(4,VR_NOUT)
 
       end module vr_mod
 
@@ -270,6 +272,7 @@ c     otherwise 36 sectors over 0-360 deg. With latitude and longitude the
 c     angle to north at the centre of each bin is set too (vrGc, vrGs).
 
       use vr_mod
+      use gcr_mod, only: gcOn, gcK, gcZ, gcD1, gcD2, gcDk
       implicit none
       include 'pfrisk.h'
 
@@ -277,7 +280,7 @@ c     angle to north at the centre of each bin is set too (vrGc, vrGs).
      1        VarXstepFlag
       real grid_a(MAX_FLT,MAX_GRID), grid_x(MAX_GRID), grid_y(MAX_GRID),
      1     grid_dx, grid_dy, x0, y0, step, xStep, x, y, horDist, az, span, dr,
-     2     r_horiz, cg, sg
+     2     r_horiz, cg, sg, f(4), S38_Size, a, amax
       real*8 sum, rate1
 
       vrNSect = 18
@@ -291,6 +294,13 @@ c     angle to north at the centre of each bin is set too (vrGc, vrGs).
       vrDens = 0.
       vrGc = 1.
       vrGs = 0.
+      if ( gcOn ) then
+        if ( .not. allocated(gcD1) ) allocate ( gcD1(4,MAX_DIST1,VR_MAXSECT),
+     1       gcD2(4,MAX_DIST1,VR_MAXSECT), gcDk(MAX_DIST1,VR_MAXSECT) )
+        gcD1 = 0.
+        gcD2 = 0.
+        gcDk = 1
+      endif
 
       nx = grid_dx/step + 1
       ny = grid_dy/step + 1
@@ -300,6 +310,9 @@ c     angle to north at the centre of each bin is set too (vrGc, vrGs).
         sum = sum + grid_a(iFlt,i)
         rate1 = grid_a(iFlt,i)/(nx*ny)
         if ( rate1 .eq. 0.d0 ) cycle
+c       Gulf Coast path: from the cell's closest point (0 in the site's cell)
+        if ( gcOn ) call S38_Path ( max(grid_x(i),min(x0,grid_x(i)+grid_dx)) - x0,
+     1       max(grid_y(i),min(y0,grid_y(i)+grid_dy)) - y0, gcZ, f )
         x = step/2. + grid_x(i)
         do ix=1,nx
           y = step/2. + grid_y(i)
@@ -330,11 +343,35 @@ c     angle to north at the centre of each bin is set too (vrGc, vrGs).
              az = modulo( az, span )
              iSec = min( int(az/VR_SECT) + 1, vrNSect )
              vrDens(iBin,iSec) = vrDens(iBin,iSec) + rate1
+             if ( gcOn ) then
+               gcD1(:,iBin,iSec) = gcD1(:,iBin,iSec) + rate1*f
+               gcD2(:,iBin,iSec) = gcD2(:,iBin,iSec) + rate1*f**2
+             endif
              y = y + step
           enddo
           x = x + step
         enddo
       enddo
+
+c     Gulf Coast path terms: means of each bin and sector, and its class
+      if ( gcOn ) then
+        amax = 0.
+        do i=1,2
+          do iBin=1,MAX_DIST1
+            do iSec=1,vrNSect
+              if ( vrDens(iBin,iSec) .eq. 0. ) cycle
+              if ( i .eq. 1 ) then
+                gcD1(:,iBin,iSec) = gcD1(:,iBin,iSec)/vrDens(iBin,iSec)
+                gcD2(:,iBin,iSec) = gcD2(:,iBin,iSec)/vrDens(iBin,iSec)
+                amax = max( amax, S38_Size(gcD1(1,iBin,iSec)) )
+              elseif ( gcK .gt. 1 .and. amax .gt. 0. ) then
+                a = S38_Size(gcD1(1,iBin,iSec))/amax
+                gcDk(iBin,iSec) = min( gcK, int(a*gcK) + 1 )
+              endif
+            enddo
+          enddo
+        enddo
+      endif
 
       if ( sum .ne. 0.d0 ) vrDens = vrDens / sum
 
@@ -543,6 +580,7 @@ c     those of source type 3 (S28_nLocYcells, S13_CalcDepthProb).
 c     Ruptures with both Rrup and Rjb beyond distmax are left out.
 
       use vr_mod
+      use gcr_mod, only: gcOn, gcCls, gcP1, gcP2, gcD1, gcD2, gcDk
       implicit none
       include 'pfrisk.h'
 
@@ -633,6 +671,11 @@ c       Horizontal distance and depth step of this bin (as S28_nLocYcells)
 c         angle from the site frame's y axis to north at this bin
           cg = vrGc(iLocX,iSec)
           sg = vrGs(iLocX,iSec)
+          if ( gcOn ) then
+            gcP1 = gcD1(:,iLocX,iSec)
+            gcP2 = gcD2(:,iLocX,iSec)
+            gcCls = gcDk(iLocX,iSec)
+          endif
           do iLocY=1,nLocY
             if ( pLocY(iLocY) .eq. 0. ) cycle
             zc = top + (iLocY-0.5)*ys
@@ -662,24 +705,36 @@ c     Clear the geometry-pass accumulators (only the first ZTOR bin is used
 c     when dzt = 0)
 
       use vr_mod
+      use gcr_mod, only: gcOn, gcK
       implicit none
       real dzt
+      integer nz, nc
 
-      if ( .not. allocated(accW) ) allocate ( accW(VR_NBIN,VR_NZT),
-     1     accLnR(VR_NBIN,VR_NZT), accRjb(VR_NBIN,VR_NZT),
-     2     accZtor(VR_NBIN,VR_NZT), accHypo(VR_NBIN,VR_NZT) )
-      if ( dzt .gt. 0. ) then
-        accW = 0.d0
-        accLnR = 0.d0
-        accRjb = 0.d0
-        accZtor = 0.d0
-        accHypo = 0.d0
-      else
-        accW(:,1) = 0.d0
-        accLnR(:,1) = 0.d0
-        accRjb(:,1) = 0.d0
-        accZtor(:,1) = 0.d0
-        accHypo(:,1) = 0.d0
+      nc = 1
+      if ( gcOn ) nc = gcK
+      if ( allocated(accW) ) then
+        if ( size(accW,3) .ne. nc ) deallocate ( accW, accLnR, accRjb,
+     1       accZtor, accHypo )
+      endif
+      if ( .not. allocated(accW) ) allocate ( accW(VR_NBIN,VR_NZT,nc),
+     1     accLnR(VR_NBIN,VR_NZT,nc), accRjb(VR_NBIN,VR_NZT,nc),
+     2     accZtor(VR_NBIN,VR_NZT,nc), accHypo(VR_NBIN,VR_NZT,nc) )
+      nz = 1
+      if ( dzt .gt. 0. ) nz = VR_NZT
+      accW(:,1:nz,:) = 0.d0
+      accLnR(:,1:nz,:) = 0.d0
+      accRjb(:,1:nz,:) = 0.d0
+      accZtor(:,1:nz,:) = 0.d0
+      accHypo(:,1:nz,:) = 0.d0
+
+      if ( gcOn ) then
+        if ( allocated(accG1) ) then
+          if ( size(accG1,4) .ne. nc ) deallocate ( accG1, accG2 )
+        endif
+        if ( .not. allocated(accG1) ) allocate ( accG1(4,VR_NBIN,VR_NZT,nc),
+     1       accG2(4,VR_NBIN,VR_NZT,nc) )
+        accG1(:,:,1:nz,:) = 0.d0
+        accG2(:,:,1:nz,:) = 0.d0
       endif
       return
       end
@@ -688,23 +743,30 @@ c ---------------------------------------------------------------------
 
       subroutine S37_AccAdd ( rrup, rjb, ztor, zc, w, dzt )
 
-c     Add a rupture of rate fraction w to its (ln Rrup, ZTOR) bin
+c     Add a rupture of rate fraction w to its (ln Rrup, ZTOR) bin, in the
+c     Gulf Coast path class gcCls (1 without the adjustment)
 
       use vr_mod
+      use gcr_mod, only: gcOn, gcCls, gcP1, gcP2
       implicit none
       real rrup, rjb, ztor, zc, dzt
       real*8 w
-      integer k, kz
+      integer k, kz, kc
 
       k = floor( log(max(rrup,0.1))/VR_DLNR ) + VR_OFF
       k = max( 1, min( VR_NBIN, k ) )
       kz = 1
       if ( dzt .gt. 0. ) kz = min( VR_NZT, floor( max(ztor,0.)/dzt ) + 1 )
-      accW(k,kz) = accW(k,kz) + w
-      accLnR(k,kz) = accLnR(k,kz) + w*log(max(rrup,0.1))
-      accRjb(k,kz) = accRjb(k,kz) + w*rjb
-      accZtor(k,kz) = accZtor(k,kz) + w*ztor
-      accHypo(k,kz) = accHypo(k,kz) + w*zc
+      kc = gcCls
+      accW(k,kz,kc) = accW(k,kz,kc) + w
+      accLnR(k,kz,kc) = accLnR(k,kz,kc) + w*log(max(rrup,0.1))
+      accRjb(k,kz,kc) = accRjb(k,kz,kc) + w*rjb
+      accZtor(k,kz,kc) = accZtor(k,kz,kc) + w*ztor
+      accHypo(k,kz,kc) = accHypo(k,kz,kc) + w*zc
+      if ( gcOn ) then
+        accG1(:,k,kz,kc) = accG1(:,k,kz,kc) + w*gcP1
+        accG2(:,k,kz,kc) = accG2(:,k,kz,kc) + w*gcP2
+      endif
       return
       end
 
@@ -716,21 +778,29 @@ c     Occupied bins, nearest first (shallowest first within an Rrup bin),
 c     with the rate-weighted means of each bin
 
       use vr_mod
+      use gcr_mod, only: gcOn
       implicit none
       real dzt
-      integer k, kz
+      integer k, kz, kc
 
       vrNBin = 0
       do k=1,VR_NBIN
         do kz=1,VR_NZT
-          if ( accW(k,kz) .gt. 0.d0 ) then
-            vrNBin = vrNBin + 1
-            vrW(vrNBin) = accW(k,kz)
-            vrRrup(vrNBin) = exp( accLnR(k,kz)/accW(k,kz) )
-            vrRjb(vrNBin) = min( accRjb(k,kz)/accW(k,kz), vrRrup(vrNBin) )
-            vrZtor(vrNBin) = accZtor(k,kz)/accW(k,kz)
-            vrHypo(vrNBin) = accHypo(k,kz)/accW(k,kz)
-          endif
+          do kc=1,size(accW,3)
+            if ( accW(k,kz,kc) .gt. 0.d0 ) then
+              vrNBin = vrNBin + 1
+              call S21_CheckDim ( vrNBin, VR_NOUT, 'VR_NOUT   ' )
+              vrW(vrNBin) = accW(k,kz,kc)
+              vrRrup(vrNBin) = exp( accLnR(k,kz,kc)/accW(k,kz,kc) )
+              vrRjb(vrNBin) = min( accRjb(k,kz,kc)/accW(k,kz,kc), vrRrup(vrNBin) )
+              vrZtor(vrNBin) = accZtor(k,kz,kc)/accW(k,kz,kc)
+              vrHypo(vrNBin) = accHypo(k,kz,kc)/accW(k,kz,kc)
+              if ( gcOn ) then
+                vrG1(:,vrNBin) = accG1(:,k,kz,kc)/accW(k,kz,kc)
+                vrG2(:,vrNBin) = accG2(:,k,kz,kc)/accW(k,kz,kc)
+              endif
+            endif
+          enddo
           if ( dzt .eq. 0. ) exit
         enddo
       enddo
@@ -1259,6 +1329,7 @@ c     Ruptures with both Rrup and Rjb beyond distmax are left out after the
 c     rates are scaled.
 
       use vr_mod
+      use gcr_mod, only: gcCls
       implicit none
       include 'pfrisk.h'
 
@@ -1310,6 +1381,7 @@ c     variable depth steps)
      1       3, nLy(ic), ysC(ic), top, thick, rupWidth, dip )
       enddo
 
+      gcCls = 1
       call S37_AccClear ( dzt )
 
       do iS=1,nS
